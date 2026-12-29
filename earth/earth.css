@@ -99,3 +99,16 @@ h1 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: .2px; display
 .has-stories .country-count { background: rgba(80,190,255,.18); color: #bfeeff; font-weight: 650; }
 .country-none { padding: 18px 10px; text-align: center; color: var(--muted); font-size: 14px; }
 @media (min-width: 720px) { .country-picker { align-items: center; } .country-panel { border-radius: 24px; } }
+
+.card { max-height: calc(100dvh - var(--tabs) - 190px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; touch-action: pan-y; scrollbar-width: thin; }
+.card-summary { margin: 10px 0 0; color: #e6edfb; font-size: 15px; line-height: 1.5; overflow-wrap: anywhere; }
+.card-summary[hidden] { display: none; }
+.card h2 + .card-summary:not([hidden]) { margin-bottom: 10px; }
+.card-more { max-height: none; overflow: visible; }
+.card-more:empty { display: none; }
+.card-more button { padding: 10px 11px; font-size: 13.5px; }
+.card-more-title { display: block; color: #f1f5ff; font-weight: 600; line-height: 1.35; }
+.card-more-summary { display: block; margin-top: 4px; color: #c2cde3; font-size: 13px; line-height: 1.45; }
+
+.card { max-height: 52dvh; }
+#card-link { display: flex; width: fit-content; margin: 2px 0 12px; height: 34px; font-size: 13px; }

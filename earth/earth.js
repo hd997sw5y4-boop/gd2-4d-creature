@@ -401,6 +401,9 @@ function fillCard(s, siblings) {
   $("card-cat").style.setProperty("--cc", CAT_COLORS[cat]);
   $("card-time").textContent = timeAgo(s.time);
   $("card-title").textContent = s.title;
+  const summary = $("card-summary");
+  summary.textContent = s.summary || "";
+  summary.hidden = !s.summary;
   $("card-source").textContent = s.source;
   $("card-place").textContent = s.place ? "📍 " + s.place : "No place named in headline";
   $("card-link").href = s.link;
@@ -414,12 +417,28 @@ function fillCard(s, siblings) {
     more.appendChild(label);
     for (const o of others.slice(0, 8)) {
       const b = document.createElement("button");
-      b.textContent = o.title;
+      const headline = document.createElement("span");
+      headline.className = "card-more-title";
+      headline.textContent = o.title;
+      b.appendChild(headline);
+      if (o.summary) {
+        const short = document.createElement("span");
+        short.className = "card-more-summary";
+        let text = o.summary;
+        if (text.length > 180) {
+          const first = text.match(/^.+?[.!?]["'”’)]?(?=\s)/);
+          if (first && first[0].length <= 180 && first[0].length >= 40) text = first[0];
+          else text = text.slice(0, 177).replace(/\s+\S*$/, "").replace(/[,;:\s]+$/, "") + "…";
+        }
+        short.textContent = text;
+        b.appendChild(short);
+      }
       b.addEventListener("click", () => fillCard(o, siblings));
       more.appendChild(b);
     }
   }
   card.hidden = false;
+  card.scrollTop = 0;
 }
 function openCluster(c) {
   const items = c.items.filter(matchesFilter);

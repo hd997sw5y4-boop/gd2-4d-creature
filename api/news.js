@@ -6,6 +6,7 @@
 
 import GAZ from "./_gazetteer.json" with { type: "json" };
 import COUNTRY_CODES from "./_countries.json" with { type: "json" };
+import { makeSummary, trimSummary } from "./_summary.js";
 const TTL_MS = 5 * 60_000;
 
 const FEEDS = [
@@ -82,7 +83,11 @@ function parseFeed(xml) {
     const desc = decode(tag(b, "description")) || decode(tag(b, "summary"));
     const dateStr = decode(tag(b, "pubDate")) || decode(tag(b, "published")) || decode(tag(b, "updated")) || decode(tag(b, "dc:date"));
     const t = Date.parse(dateStr);
-    if (title && /^https?:\/\//.test(link)) out.push({ title, desc: desc.slice(0, 400), link, time: Number.isFinite(t) ? t : null });
+    const summary = title ? makeSummary(["description", "summary", "content:encoded", "content", "media:description", "media:group"].map((name) => {
+      const raw = tag(b, name);
+      return name === "media:group" ? (raw && tag(raw, "media:description")) : raw;
+    }), title) : "";
+    if (title && /^https?:\/\//.test(link)) out.push({ title, summary, desc: desc.slice(0, 400), link, time: Number.isFinite(t) ? t : null });
   }
   return out;
 }
@@ -178,7 +183,12 @@ async function build() {
     sources.push({ source, feed: FEEDS[i][2], ok: true, items: res.value.items.length });
     for (const it of res.value.items) {
       const key = it.title.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 90);
-      if (!key || seen.has(key)) continue;
+      if (!key) continue;
+      if (seen.has(key)) {
+        const prev = seen.get(key);
+        if (!prev.summary && it.summary) prev.summary = it.summary;
+        continue;
+      }
       seen.set(key, { ...it, source, cat: refineCategory(it.title, cat) });
     }
   });
@@ -188,7 +198,7 @@ async function build() {
   for (const it of seen.values()) {
     if (it.time && (it.time > now + 3600e3 || now - it.time > 4 * 86400e3)) continue;
     const link = it.link.replace(/[?&]at_medium=RSS&at_campaign=rss/, "");
-    const base = { title: it.title, link, source: it.source, time: it.time ? new Date(it.time).toISOString() : null, category: it.cat };
+    const base = { title: it.title, ...(it.summary ? { summary: it.summary } : {}), link, source: it.source, time: it.time ? new Date(it.time).toISOString() : null, category: it.cat };
     let loc = locate(it.title);
     if (!loc && it.desc) {
       // Fallback: a description phrase like "in <Place>" or "near <Place>".
