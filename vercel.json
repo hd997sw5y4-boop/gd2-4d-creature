@@ -13,6 +13,22 @@
           "value": "s-maxage=60, stale-while-revalidate=30"
         }
       ]
+    },
+    {
+      "source": "/api/qrng",
+      "has": [
+        {
+          "type": "query",
+          "key": "garden",
+          "value": "1"
+        }
+      ],
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, s-maxage=15, must-revalidate"
+        }
+      ]
     }
   ]
 }
