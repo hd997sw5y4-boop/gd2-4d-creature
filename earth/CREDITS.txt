@@ -19,3 +19,18 @@ Live news
 Rendering
 - Three.js, MIT license.
 - Country outlines: Natural Earth, 1:50m admin 0 countries (public domain, https://www.naturalearthdata.com).
+
+Detailed surface
+- Streaming imagery: NASA GIBS, Blue Marble and Landsat WELD (public domain).
+- Elevation: Mapzen Terrain Tiles on AWS Open Data (https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
+
+Optional live layers
+- Earthquakes: USGS.
+- Flights: OpenSky Network.
+- Wildfires and natural events: NASA EONET; additional disasters: GDACS.
+- International Space Station: wheretheiss.at, with open-notify.org fallback.
+- Satellites: CelesTrak.
+- Aurora: NOAA Space Weather Prediction Center.
+- Air quality and wind: Open-Meteo (CC BY 4.0).
+- Regional ships and Finnish webcams: Fintraffic / Digitraffic (CC BY 4.0).
+- Singapore webcams: Land Transport Authority, via data.gov.sg.

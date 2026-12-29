@@ -1,5 +1,8 @@
 
 import * as THREE from "three";
+import { createDetail } from "./detail.js";
+import { createStand } from "./stand.js";
+import { createLayers } from "./layers.js";
 
 const $ = (id) => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -83,13 +86,18 @@ const VERT_N = [
 const earthUniforms = {
   uDay: { value: null }, uNight: { value: null }, uSpec: { value: null }, uNormal: { value: null },
   uSun: { value: sunDir }, uCamPos: { value: new THREE.Vector3() },
+  uCloudShadow: { value: new THREE.DataTexture(new Uint8Array([0,0,0,0]),1,1,THREE.RGBAFormat) },
+  uShadowStrength: { value: 0 }, uCloudAngle: { value: 0 }, uTime: { value: 0 },
 };
+earthUniforms.uCloudShadow.value.needsUpdate = true;
 const earthMat = new THREE.ShaderMaterial({
   uniforms: earthUniforms,
   vertexShader: VERT,
   fragmentShader: [
-    "uniform sampler2D uDay, uNight, uSpec, uNormal;",
-    "uniform vec3 uSun, uCamPos;",
+    "  uniform sampler2D uDay, uNight, uSpec, uNormal, uCloudShadow;",
+    "  uniform vec3 uSun, uCamPos;",
+    "  uniform float uShadowStrength, uCloudAngle, uTime;",
+    "  float hash(vec3 p){ p=fract(p*0.3183099+vec3(0.1,0.2,0.3)); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }",
     "varying vec2 vUv; varying vec3 vN; varying vec3 vW;",
     "void main() {",
     "  vec3 N = normalize(vN);",
@@ -100,23 +108,40 @@ const earthMat = new THREE.ShaderMaterial({
     "  vec2 duv1 = dFdx(vUv), duv2 = dFdy(vUv);",
     "  vec3 T = normalize(dp1 * duv2.y - dp2 * duv1.y + vec3(1e-6));",
     "  vec3 B = normalize(-dp1 * duv2.x + dp2 * duv1.x + vec3(1e-6));",
+    "  vec3 E = normalize(cross(vec3(0.0,1.0,0.0), N) + vec3(1e-5,0.0,0.0));",
+    "  vec3 Nn = normalize(cross(N, E));",
     "  vec3 Nr = normalize(N + (T * nTex.x + B * nTex.y) * 0.45);",
     "  float dayMix = smoothstep(-0.12, 0.22, dot(N, L));",
     "  vec3 day = texture2D(uDay, vUv).rgb;",
     "  vec3 night = texture2D(uNight, vUv).rgb;",
     "  float ocean = texture2D(uSpec, vUv).r;",
     "  float diff = clamp(dot(Nr, L), 0.0, 1.0);",
-    "  vec3 col = day * (0.05 + 1.0 * pow(diff, 0.8));",
+    "  vec3 sunTan = L - N * dot(N,L);",
+    "  vec3 cp = normalize(N + sunTan * 0.006);",
+    "  float ca = cos(uCloudAngle), sa = sin(uCloudAngle);",
+    "  vec3 cl = vec3(ca*cp.x-sa*cp.z, cp.y, sa*cp.x+ca*cp.z);",
+    "  vec2 cuv = vec2(atan(cl.z,-cl.x)/6.28318530718, asin(clamp(cl.y,-1.0,1.0))/3.14159265+0.5);",
+    "  float cs = texture2D(uCloudShadow,cuv).a*0.4;",
+    "  cs += texture2D(uCloudShadow,cuv+vec2(0.002,0.002)).a*0.15;",
+    "  cs += texture2D(uCloudShadow,cuv+vec2(-0.002,0.002)).a*0.15;",
+    "  cs += texture2D(uCloudShadow,cuv+vec2(0.002,-0.002)).a*0.15;",
+    "  cs += texture2D(uCloudShadow,cuv+vec2(-0.002,-0.002)).a*0.15;",
+    "  float shadow = 1.0 - cs * 0.55 * uShadowStrength;",
+    "  vec3 col = day * (0.05 + 1.0 * pow(diff, 0.8) * shadow);",
     "  vec3 H = normalize(L + V);",
-    "  float spec = pow(max(dot(N, H), 0.0), 220.0) * 2.2 + pow(max(dot(N, H), 0.0), 28.0) * 0.10;",
-    "  col += vec3(1.0, 0.96, 0.88) * spec * ocean * smoothstep(0.0, 0.2, dot(N, L));",
+    "  float spec = pow(max(dot(N, H), 0.0), 220.0) * 1.3 + pow(max(dot(N, H), 0.0), 45.0) * 0.10;",
+    "  float gScale = mix(5000.0, 650.0, smoothstep(1.3, 4.0, length(uCamPos)));",
+    "  vec3 gcell = floor(N*gScale); vec3 gf=fract(N*gScale)-0.5; float gh = hash(gcell);",
+    "  float twinkle = pow(max(0.0, sin(uTime * (1.2 + gh * 2.0) + gh * 90.0)), 6.0);",
+    "  float glint = step(0.80, gh) * twinkle * (1.0-smoothstep(0.1,0.5,length(gf))) * pow(max(dot(N,H),0.0), 55.0) * 0.8;",
+    "  col += vec3(1.0, 0.96, 0.88) * (spec + glint) * ocean * shadow * smoothstep(0.0, 0.2, dot(N, L));",
     "  vec3 nightCol = day * 0.03 + vec3(0.003, 0.005, 0.012) + night * vec3(1.0, 0.84, 0.58) * 4.0;",
     "  col = mix(nightCol, col, dayMix);",
     "  float term = 1.0 - smoothstep(0.0, 0.3, abs(dot(N, L)));",
     "  col = mix(col, col * vec3(1.1, 0.9, 0.78), term * 0.45 * dayMix);",
     "  float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);",
     "  vec3 atmCol = mix(vec3(0.10, 0.18, 0.42), vec3(0.30, 0.56, 1.0), dayMix);",
-    "  col += atmCol * fres * (0.2 + 0.8 * dayMix);",
+    "  col += atmCol * fres * (0.28 + 1.05 * dayMix);",
     "  gl_FragColor = vec4(col, 1.0);",
     "  #include <tonemapping_fragment>",
     "  #include <colorspace_fragment>",
@@ -162,17 +187,27 @@ const atmMat = new THREE.ShaderMaterial({
     "  float fres = pow(1.0 - ndv, 3.2);",
     "  float lit = smoothstep(-0.35, 0.35, dot(N, normalize(uSun)));",
     "  vec3 c = mix(vec3(0.08, 0.16, 0.42), vec3(0.36, 0.64, 1.0), lit);",
-    "  float a = fres * (0.12 + 0.88 * lit) * 0.95;",
+    "  float a = fres * (0.18 + 0.95 * lit) * 1.15;",
     "  gl_FragColor = vec4(c * a * 1.4, a);",
     "}"].join("\n"),
 });
-scene.add(new THREE.Mesh(new THREE.SphereGeometry(1.012, 128, 96), atmMat));
+const atmosphere = new THREE.Mesh(new THREE.SphereGeometry(1.012, 128, 96), atmMat);
+scene.add(atmosphere);
+const haloMat = new THREE.ShaderMaterial({
+ uniforms: { uSun: { value: sunDir }, uFade: { value: 1 } },
+ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.BackSide,
+ vertexShader: VERT_N,
+ fragmentShader: "uniform vec3 uSun; uniform float uFade; varying vec3 vN; varying vec3 vW;\nvoid main(){\n vec3 rd=normalize(vW-cameraPosition);\n vec3 closest=cameraPosition-rd*dot(cameraPosition,rd);\n float r=length(closest);\n float a=exp(-max(r-1.0,0.0)*32.0)*(1.0-smoothstep(1.07,1.13,r));\n float lit=smoothstep(-0.35,0.35,dot(normalize(closest),normalize(uSun)));\n vec3 c=mix(vec3(0.08,0.18,0.5),vec3(0.28,0.60,1.0),lit);\n a*=uFade*(0.25+0.75*lit)*0.85;\n gl_FragColor=vec4(c*a,a);\n}"
+});
+const halo = new THREE.Mesh(new THREE.SphereGeometry(1.13, 96, 64), haloMat);
+scene.add(halo);
 
 const glassMat = new THREE.ShaderMaterial({
+  uniforms: { uFade: { value: 1 } },
   transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   vertexShader: VERT_N,
   fragmentShader: [
-    "varying vec3 vN; varying vec3 vW;",
+    "uniform float uFade; varying vec3 vN; varying vec3 vW;",
     "void main() {",
     "  vec3 N = normalize(vN);",
     "  vec3 V = normalize(cameraPosition - vW);",
@@ -182,10 +217,11 @@ const glassMat = new THREE.ShaderMaterial({
     "  float hl = pow(max(dot(reflect(-Lh, N), V), 0.0), 70.0);",
     "  float hl2 = pow(max(dot(reflect(-normalize(vec3(0.6, -0.3, 0.7)), N), V), 0.0), 20.0);",
     "  vec3 c = vec3(0.75, 0.88, 1.0) * fres * 0.2 + vec3(1.0) * hl * 0.45 + vec3(0.8, 0.9, 1.0) * hl2 * 0.05;",
-    "  gl_FragColor = vec4(c, 1.0);",
+    "  gl_FragColor = vec4(c * uFade, 1.0);",
     "}"].join("\n"),
 });
-scene.add(new THREE.Mesh(new THREE.SphereGeometry(1.03, 96, 64), glassMat));
+const glass = new THREE.Mesh(new THREE.SphereGeometry(1.03, 96, 64), glassMat);
+scene.add(glass);
 
 // ---------- markers ----------
 const markerUniforms = { uTime: { value: 0 }, uPixelRatio: { value: renderer.getPixelRatio() }, uCamDist: { value: 3 } };
@@ -277,6 +313,7 @@ function applyFilter() {
     });
     col.needsUpdate = size.needsUpdate = vis.needsUpdate = true;
   }
+  if (markerPoints) markerPoints.visible = newsOn;
   buildTicker();
   updateNewsStatus();
 }
@@ -288,19 +325,45 @@ const goal = { ...HOME };
 const vel = { lat: 0, lon: 0 };
 let lastInteract = -100;
 let flying = null;
-const MIN_D = 1.18, MAX_D = 16;
+const MIN_D = 1.003, MAX_D = 16;
 
 function fitHomeDist() {
   const aspect = window.innerWidth / window.innerHeight;
   const halfFov = (camera.fov * DEG) / 2;
   const need = 1.25 / Math.sin(Math.atan(Math.tan(halfFov) * Math.min(aspect, 1)));
-  return Math.max(3.1, need);
+  if (aspect >= 1) return Math.max(5.35, need * 1.40);
+  return Math.max(3.1, need * 1.03);
 }
 
+let detail = null;
+let layers = null;
+let stand = null;
+let newsOn = true;
+function overlayRadius(original) {
+  const alt = Math.max(0.001, view.dist - 1);
+  return 1 + Math.min(original - 1, alt * 0.35);
+}
+function detailHeight(lat, lon) {
+  if (!detail || view.dist > 1.15) return 0;
+  return detail.displacement(lat, lon);
+}
 function updateCamera() {
-  latLonToVec3(view.lat, view.lon, view.dist, camera.position);
+  const alt = Math.max(0.001, view.dist - 1);
+  const lift = alt < 0.15 ? detailHeight(view.lat, view.lon) * (1 - THREE.MathUtils.smoothstep(alt, 0.08, 0.15)) : 0;
+  latLonToVec3(view.lat, view.lon, view.dist + lift, camera.position);
   camera.up.set(0, 1, 0);
   camera.lookAt(0, 0, 0);
+  camera.near = THREE.MathUtils.clamp(alt * 0.12, 0.0002, 0.01);
+  camera.updateProjectionMatrix();
+}
+function zoomBy(d, factor) {
+  const alt = Math.max(MIN_D - 1, d - 1);
+  // Far away, retain proportional changes in camera distance.
+  if (d >= 2.5) {
+    const next = d * factor;
+    if (next >= 2.0) return THREE.MathUtils.clamp(next, MIN_D, MAX_D);
+  }
+  return THREE.MathUtils.clamp(1 + alt * factor, MIN_D, MAX_D);
 }
 
 const pointers = new Map();
@@ -327,7 +390,7 @@ el.addEventListener("pointermove", (e) => {
   lastInteract = performance.now() / 1000;
   if (pointers.size === 1) {
     moved += Math.abs(dx) + Math.abs(dy);
-    const k = 0.18 * Math.max(0.08, (goal.dist - 1) / 2.4);
+    const k = 0.18 * Math.max(0.0008, (goal.dist - 1) / 2.4);
     const dLon = -dx * k, dLat = dy * k;
     goal.lon += dLon; goal.lat = THREE.MathUtils.clamp(goal.lat + dLat, -85, 85);
     vel.lon = dLon; vel.lat = dLat;
@@ -335,11 +398,11 @@ el.addEventListener("pointermove", (e) => {
     moved += 100;
     const [a, b] = [...pointers.values()];
     const d = Math.hypot(a.x - b.x, a.y - b.y);
-    if (pinchStart > 0) goal.dist = THREE.MathUtils.clamp(pinchDist0 * (pinchStart / d), MIN_D, MAX_D);
+    if (pinchStart > 0) if (d > 0) goal.dist = zoomBy(pinchDist0, pinchStart / d);
   }
 });
 function endPointer(e) {
-  const wasTap = pointers.size === 1 && moved < 8 && performance.now() - downAt < 450;
+  const wasTap = pointers.size === 1 && moved < 8 && performance.now() - downAt < 900;
   pointers.delete(e.pointerId);
   if (pointers.size < 2) pinchStart = 0;
   if (wasTap) handleTap(e.clientX, e.clientY);
@@ -349,7 +412,8 @@ el.addEventListener("pointerup", endPointer);
 el.addEventListener("pointercancel", (e) => pointers.delete(e.pointerId));
 el.addEventListener("wheel", (e) => {
   e.preventDefault();
-  goal.dist = THREE.MathUtils.clamp(goal.dist * Math.exp(e.deltaY * 0.0012), MIN_D, MAX_D);
+  const delta = e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 100 : 1);
+  goal.dist = zoomBy(goal.dist, Math.exp(THREE.MathUtils.clamp(delta, -300, 300) * 0.0015));
   lastInteract = performance.now() / 1000;
   flying = null;
 }, { passive: false });
@@ -363,19 +427,21 @@ vel.lat = vel.lon = 0;
 }
 
 $("btn-reset").addEventListener("click", () => { flyTo(HOME.lat, HOME.lon, fitHomeDist()); hideCard(); });
-$("btn-in").addEventListener("click", () => { goal.dist = Math.max(MIN_D, goal.dist / 1.45); lastInteract = performance.now() / 1000; });
-$("btn-out").addEventListener("click", () => { goal.dist = Math.min(MAX_D, goal.dist * 1.45); lastInteract = performance.now() / 1000; });
+$("btn-in").addEventListener("click", () => { goal.dist = zoomBy(goal.dist, 1 / 1.8); lastInteract = performance.now() / 1000; });
+$("btn-out").addEventListener("click", () => { goal.dist = zoomBy(goal.dist, 1.8); lastInteract = performance.now() / 1000; });
 
 const tmpV = new THREE.Vector3();
 function handleTap(x, y) {
-  if (!markerPoints) { hideCard(); return; }
+  if (layers && layers.handleTap(x, y)) { hideCard(); return; }
+  if (layers) layers.hideCard();
+  if (!markerPoints || !newsOn) { hideCard(); return; }
   let best = -1, bestD = 28;
   for (let i = 0; i < clusters.length; i++) {
     const c = clusters[i];
     if (!c.visible) continue;
     tmpV.copy(c.dir);
     if (tmpV.dot(camera.position) < 1.02) continue;
-    tmpV.multiplyScalar(1.018).project(camera);
+    tmpV.multiplyScalar(overlayRadius(1.018) + detailHeight(c.lat,c.lon)).project(camera);
     const sx = (tmpV.x * 0.5 + 0.5) * window.innerWidth, sy = (-tmpV.y * 0.5 + 0.5) * window.innerHeight;
     const d = Math.hypot(sx - x, sy - y);
     if (d < bestD) { bestD = d; best = i; }
@@ -453,7 +519,7 @@ $("card-close").addEventListener("click", hideCard);
 let tickerX = 0, tickerW = 0;
 function buildTicker() {
   const track = $("ticker-track");
-  const list = [...stories, ...unlocated].filter(matchesFilter)
+  const list = (newsOn ? [...stories, ...unlocated] : []).filter(matchesFilter)
     .sort((a, b) => (Date.parse(b.time || 0) || 0) - (Date.parse(a.time || 0) || 0)).slice(0, 40);
   track.innerHTML = "";
   track.style.transform = "translateX(0px)";
@@ -461,7 +527,7 @@ function buildTicker() {
   if (!list.length) {
     const s = document.createElement("span");
     s.className = "src";
-    s.textContent = newsError && !stories.length ? "Live news unavailable right now" : selectedCountry ? emptyCountryMessage() : stories.length ? "No current headlines for this topic" : "Loading live headlines…";
+    s.textContent = !newsOn ? "News layer is off" : newsError && !stories.length ? "Live news unavailable right now" : selectedCountry ? emptyCountryMessage() : stories.length ? "No current headlines for this topic" : "Loading live headlines…";
     track.appendChild(s);
     return;
   }
@@ -508,9 +574,11 @@ $("info-close").addEventListener("click", () => { $("info").hidden = true; });
 $("info").addEventListener("click", (e) => { if (e.target === $("info")) $("info").hidden = true; });
 
 let weatherOn = true;
+let weatherFade = 0;
 $("btn-weather").addEventListener("click", () => {
   weatherOn = !weatherOn;
   $("btn-weather").setAttribute("aria-pressed", String(weatherOn));
+  if (layers) layers.syncWeather();
 });
 
 // ---------- news ----------
@@ -627,7 +695,9 @@ async function loadWeather() {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   if (cloudUniforms.uCloud.value) cloudUniforms.uCloud.value.dispose();
+  tex.wrapS = THREE.RepeatWrapping;
   cloudUniforms.uCloud.value = tex;
+  earthUniforms.uCloudShadow.value = tex;
   clouds.visible = true;
   const parts = [];
   if (viirs) parts.push("Clouds: satellite " + fmtDay(viirsDay)); else parts.push("Cloud mosaic unavailable");
@@ -922,6 +992,37 @@ async function init() {
     earthUniforms.uSpec.value = spec;
     earthUniforms.uNormal.value = normal;
   } catch (e) { console.error("texture load failed", e); }
+  detail = createDetail({ scene, camera, renderer, earthMat, isPhone, latLonToVec3 });
+  stand = createStand({ scene, camera, renderer, globeObjects: () => [earth, clouds, atmosphere, glass] });
+  layers = createLayers({
+    scene, camera, renderer, isPhone, latLonToVec3, view, overlayRadius,
+    setNews: (on) => { newsOn=on; if(!on) hideCard(); applyFilter(); },
+    hideNews: hideCard,
+    newsDistance: (x,y) => {
+      if (!newsOn || !markerPoints) return Infinity;
+      let best=Infinity;
+      for(const c of clusters){
+        if(!c.visible || c.dir.dot(camera.position)<1.001) continue;
+        const v=c.dir.clone().multiplyScalar(overlayRadius(1.018)+detailHeight(c.lat,c.lon)).project(camera);
+        const d=Math.hypot((v.x*.5+.5)*innerWidth-x,(-v.y*.5+.5)*innerHeight-y);
+        if(d<best) best=d;
+      }
+      return best;
+    },
+    weather: {
+      get: () => weatherOn,
+      set: (on) => { weatherOn=on; $("btn-weather").setAttribute("aria-pressed",String(on)); }
+    },
+    heightAt: detailHeight,
+  });
+  window.__earth.layers = layers;
+  window.__earth.detail = () => detail.stats();
+  window.__earth.stand = () => stand.stats();
+  window.__earth.setView = (lat,lon,dist) => {
+    flying=null; vel.lat=vel.lon=0;
+    Object.assign(view,{lat,lon,dist}); Object.assign(goal,{lat,lon,dist});
+    lastInteract=performance.now()/1000;
+  };
   $("loading").classList.add("done");
   loadNews();
   loadWeather().catch(() => { $("weather-status").textContent = "Live satellite weather unavailable right now"; });
@@ -946,7 +1047,8 @@ const clock = new THREE.Clock();
 let elapsed = 0;
 function animate() {
   requestAnimationFrame(animate);
-  const dt = Math.min(clock.getDelta(), 0.05);
+  const rawDt = clock.getDelta();
+  const dt = Math.min(rawDt, 0.25);
   elapsed += dt;
   const now = performance.now() / 1000;
   if (flying) {
@@ -957,25 +1059,67 @@ function animate() {
     const arc = Math.sin(Math.PI * k) * 0.5;
     view.lat = goal.lat = flying.lat0 + (flying.lat1 - flying.lat0) * e;
     view.lon = goal.lon = flying.lon0 + (flying.lon1 - flying.lon0) * e;
-    view.dist = goal.dist = flying.d0 + (flying.d1 - flying.d0) * e + arc;
+    if (flying.d0 < 1.5 || flying.d1 < 1.5) {
+      const a0 = Math.max(0.001, flying.d0 - 1), a1 = Math.max(0.001, flying.d1 - 1);
+      const angular = Math.abs(flying.lon1-flying.lon0) * Math.PI / 180 * Math.cos(view.lat*DEG) + Math.abs(flying.lat1-flying.lat0)*DEG;
+      const lift = Math.min(0.5, angular * 0.5) * Math.sin(Math.PI*k);
+      view.dist = goal.dist = 1 + Math.exp(Math.log(a0) + (Math.log(a1)-Math.log(a0))*e) + lift;
+    } else view.dist = goal.dist = flying.d0 + (flying.d1 - flying.d0) * e + arc;
     if (k >= 1) flying = null;
   } else {
     if (pointers.size === 0) {
       goal.lon += vel.lon; goal.lat = THREE.MathUtils.clamp(goal.lat + vel.lat, -85, 85);
       const damp = Math.exp(-dt * 2.6);
       vel.lon *= damp; vel.lat *= damp;
-      if (!selectedCountry && now - lastInteract > 6 && Math.abs(vel.lon) < 0.002) goal.lon += dt * 1.6;
+      if (!selectedCountry && now - lastInteract > 6 && Math.abs(vel.lon) < 0.002) goal.lon += dt * 1.6 * THREE.MathUtils.clamp((view.dist-1)/1.5,0,1);
     }
     const s = 1 - Math.exp(-dt * 9);
     view.lat += (goal.lat - view.lat) * s;
     const dl = ((goal.lon - view.lon + 540) % 360) - 180;
     view.lon += dl * s;
-    view.dist += (goal.dist - view.dist) * (1 - Math.exp(-dt * 7));
+    const za = Math.log(Math.max(0.0001,view.dist-1)), zb = Math.log(Math.max(0.0001,goal.dist-1));
+    view.dist = 1 + Math.exp(za + (zb-za)*(1-Math.exp(-dt*7)));
   }
   updateCamera();
+  if (detail) detail.update(dt, view);
+  if (stand) stand.update(elapsed, view);
   clouds.rotation.y = elapsed * 0.004;
+  const closeCloud = THREE.MathUtils.smoothstep(view.dist, 1.12, 1.65);
   const targetOp = weatherOn && cloudUniforms.uCloud.value ? 1 : 0;
-  cloudUniforms.uOpacity.value += (targetOp - cloudUniforms.uOpacity.value) * (1 - Math.exp(-dt * 3));
+  weatherFade += (targetOp - weatherFade) * (1 - Math.exp(-dt * 3));
+  cloudUniforms.uOpacity.value = weatherFade * closeCloud;
+  clouds.visible = !!cloudUniforms.uCloud.value && view.dist > 1.025;
+  earthUniforms.uCloudAngle.value = clouds.rotation.y;
+  earthUniforms.uTime.value = elapsed;
+  earthUniforms.uShadowStrength.value = cloudUniforms.uOpacity.value;
+  atmosphere.visible = view.dist > 1.025;
+  glass.visible = view.dist > 1.15;
+  glassMat.uniforms.uFade.value = THREE.MathUtils.smoothstep(view.dist,1.15,2.2);
+  halo.visible = view.dist > 1.15;
+  haloMat.uniforms.uFade.value = THREE.MathUtils.smoothstep(view.dist,1.15,2.0);
+
+  const alt = view.dist - 1;
+  if (markerPoints) {
+    markerPoints.visible = newsOn;
+    if (alt < 0.15 && detail) {
+      const pos = markerPoints.geometry.getAttribute("position");
+      clusters.forEach((c,i) => {
+        const r = overlayRadius(1.018) + detailHeight(c.lat,c.lon);
+        pos.setXYZ(i,c.dir.x*r,c.dir.y*r,c.dir.z*r);
+      });
+      pos.needsUpdate = true;
+      markerPoints.userData.adjusted=true;
+    } else if (markerPoints.userData.adjusted) {
+      const pos = markerPoints.geometry.getAttribute("position");
+      clusters.forEach((c,i)=>pos.setXYZ(i,c.dir.x*1.018,c.dir.y*1.018,c.dir.z*1.018));
+      pos.needsUpdate=true;
+      markerPoints.userData.adjusted=false;
+    }
+    if (alt >= 0.15) markerPoints.scale.setScalar(overlayRadius(1.018)/1.018);
+    else markerPoints.scale.setScalar(1);
+  }
+  if (countryHighlight) countryHighlight.scale.setScalar(overlayRadius(1.02)/1.02);
+  if (layers) layers.update(dt,elapsed);
   earthUniforms.uCamPos.value.copy(camera.position);
   cloudUniforms.uCamPos.value.copy(camera.position);
   markerUniforms.uTime.value = elapsed;
@@ -987,6 +1131,7 @@ function animate() {
     track.style.transform = "translateX(" + tickerX + "px)";
   }
   if (countryGlow) countryGlow.material.uniforms.uTime.value = elapsed;
+  if (stand) stand.render();
   renderer.render(scene, camera);
 }
 animate();

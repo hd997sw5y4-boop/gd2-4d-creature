@@ -1,0 +1,447 @@
+import * as THREE from "three";
+
+const D = Math.PI / 180;
+const EXAG = 2.2;
+const EARTH_M = 6371000;
+
+export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLonToVec3 }) {
+  const group = new THREE.Group();
+  scene.add(group);
+  const tiles = new Map();
+  const maxTiles = isPhone ? 48 : 80;
+  const maxActive = isPhone ? 4 : 6;
+  let active = 0;
+  let queue = [];
+  let wanted = new Set();
+  let lastKey = "";
+  let clock = 0;
+  let failures = 0;
+  let loaded = 0;
+  const seg = isPhone ? 20 : 28;
+
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 256;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  const imgCanvasCache = new Map();
+
+  const baseFrag = earthMat.fragmentShader;
+  const frag = baseFrag
+    .replace("varying vec2 vUv; varying vec3 vN; varying vec3 vW;", "varying vec2 vUv; varying vec2 vTile; varying vec3 vN; varying vec3 vW; uniform sampler2D uTile, uTileNormal; uniform float uFade, uHasRelief;")
+    .replace("vec3 day = texture2D(uDay, vUv).rgb;", "vec3 day = texture2D(uTile, vTile).rgb;")
+    .replace("vec3 Nr = normalize(N + (T * nTex.x + B * nTex.y) * 0.45);",
+      "vec3 tileN = texture2D(uTileNormal, vTile).xyz * 2.0 - 1.0; vec3 Nr = uHasRelief > 0.5 ? normalize(N + (E * tileN.x + Nn * tileN.y) * (1.0 - texture2D(uSpec, vUv).r * 0.85)) : normalize(N + (E * nTex.x + Nn * nTex.y) * 0.45);")
+    .replace("gl_FragColor = vec4(col, 1.0);", "gl_FragColor = vec4(col, uFade);");
+
+  const vert = [
+    "attribute vec2 tileUv; varying vec2 vUv; varying vec2 vTile; varying vec3 vN; varying vec3 vW;",
+    "void main(){ vUv=uv; vTile=tileUv; vN=normalize(position); vec4 w=modelMatrix*vec4(position,1.0); vW=w.xyz; gl_Position=projectionMatrix*viewMatrix*w; }"
+  ].join("\n");
+
+  function lonLatToTile(lat, lon, z) {
+    const n = 2 ** z;
+    const la = Math.max(-85.0511, Math.min(85.0511, lat));
+    return [((lon + 180) / 360) * n, (1 - Math.asinh(Math.tan(la * D)) / Math.PI) / 2 * n];
+  }
+  function tileLat(y, z) {
+    return Math.atan(Math.sinh(Math.PI * (1 - 2 * y / 2 ** z))) / D;
+  }
+  function wrap(x, z) { const n = 2 ** z; return ((x % n) + n) % n; }
+
+  async function bitmap(url, signal) {
+    const r = await fetch(url, { mode: "cors", signal: signal || AbortSignal.timeout(12000) });
+    if (!r.ok) throw new Error("tile " + r.status);
+    const blob = await r.blob();
+    return await createImageBitmap(blob);
+  }
+  const gibs = (layer, z, x, y) => "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/" + layer + "/" + z + "/" + y + "/" + x + ".jpeg";
+  const BM = "BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8";
+  const LS = "Landsat_WELD_CorrectedReflectance_TrueColor_Global_Annual/default/2000-12-01/GoogleMapsCompatible_Level12";
+
+  // Parent imagery and elevation are shared by several child tiles.
+  const shared = new Map();
+  function sharedLoad(url, kind) {
+    if (shared.has(url)) {
+      const e = shared.get(url);
+      shared.delete(url); shared.set(url, e);
+      return e;
+    }
+    const p = bitmap(url).then((bm) => {
+      if (kind === "image") return { bm };
+      const c = document.createElement("canvas");
+      c.width = bm.width; c.height = bm.height;
+      const g = c.getContext("2d", { willReadFrequently: true });
+      g.drawImage(bm, 0, 0);
+      const d = g.getImageData(0, 0, c.width, c.height).data;
+      const h = new Float32Array(c.width * c.height);
+      for (let i = 0; i < h.length; i++) h[i] = d[i * 4] * 256 + d[i * 4 + 1] + d[i * 4 + 2] / 256 - 32768;
+      const out = { h, w: c.width };
+      bm.close();
+      return out;
+    });
+    shared.set(url, p);
+    p.catch(() => { if (shared.get(url) === p) shared.delete(url); });
+    while (shared.size > (isPhone ? 18 : 32)) {
+      const k = shared.keys().next().value;
+      const old = shared.get(k);
+      shared.delete(k);
+      // Delay closing so in-flight consumers can finish drawing.
+      setTimeout(() => old.then((v) => v.bm && v.bm.close()).catch(() => {}), 5000);
+    }
+    return p;
+  }
+
+  async function colorCanvas(z, x, y) {
+    const c = document.createElement("canvas");
+    c.width = c.height = 256;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    let used = false;
+    if (z > 8) {
+      try {
+        const bm = await bitmap(gibs(LS, z, x, y));
+        g.drawImage(bm, 0, 0, 256, 256);
+        bm.close();
+        const d = g.getImageData(0, 0, 256, 256).data;
+        let black = 0;
+        for (let i = 0; i < d.length; i += 64) if (d[i] + d[i + 1] + d[i + 2] < 12) black++;
+        used = black < (d.length / 64) * 0.08;
+      } catch {}
+    }
+    if (!used) {
+      const pz = Math.min(z, 8);
+      const f = 2 ** (z - pz);
+      const px = Math.floor(x / f), py = Math.floor(y / f);
+      if (f === 1) {
+        const bm = await bitmap(gibs(BM, z, x, y));
+        g.drawImage(bm, 0, 0, 256, 256);
+        bm.close();
+      } else {
+        const { bm } = await sharedLoad(gibs(BM, pz, px, py), "image");
+        const s = bm.width / f;
+        g.imageSmoothingEnabled = true;
+        g.drawImage(bm, (x - px * f) * s, (y - py * f) * s, s, s, 0, 0, 256, 256);
+      }
+    }
+    return c;
+  }
+
+  function buildGeometry(z, x, y, elev, ez) {
+    const n = seg;
+    const count = (n + 1) * (n + 1);
+    const pos = new Float32Array(count * 3);
+    const uv = new Float32Array(count * 2);
+    const tuv = new Float32Array(count * 2);
+    const nor = new Uint8Array(count * 4);
+    const heights = new Float32Array(count);
+    const idx = [];
+    const v = new THREE.Vector3();
+    const size = 2 ** z;
+    const ef = 2 ** (z - ez);
+    const ex = Math.floor(x / ef), ey = Math.floor(y / ef);
+
+    function sample(u, w) {
+      if (!elev) return 0;
+      const W = elev.w;
+      const fx = ((x - ex * ef + u) / ef) * W - 0.5;
+      const fy = ((y - ey * ef + w) / ef) * W - 0.5;
+      const x0 = Math.max(0, Math.min(W - 1, Math.floor(fx))), y0 = Math.max(0, Math.min(W - 1, Math.floor(fy)));
+      const x1 = Math.min(W - 1, x0 + 1), y1 = Math.min(W - 1, y0 + 1);
+      const tx = Math.max(0, Math.min(1, fx - x0)), ty = Math.max(0, Math.min(1, fy - y0));
+      const a = elev.h[y0 * W + x0], b = elev.h[y0 * W + x1], c = elev.h[y1 * W + x0], d = elev.h[y1 * W + x1];
+      return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
+    }
+
+    for (let j = 0; j <= n; j++) {
+      const w = j / n;
+      const lat = tileLat(y + w, z);
+      for (let i = 0; i <= n; i++) {
+        const u = i / n;
+        const lon = (x + u) / size * 360 - 180;
+        const k = j * (n + 1) + i;
+        const h = Math.max(0, sample(u, w));
+        heights[k] = h;
+        const r = 1 + 0.00008 + h / EARTH_M * EXAG * Math.min(1, Math.max(0.25, (z - 2) / 5));
+        latLonToVec3(lat, lon, r, v);
+        pos.set([v.x, v.y, v.z], k * 3);
+        uv[k * 2] = (lon + 180) / 360;
+        uv[k * 2 + 1] = (lat + 90) / 180;
+        tuv[k * 2] = u; tuv[k * 2 + 1] = 1 - w;
+      }
+    }
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+      const a = j * (n + 1) + i, b = a + 1, c = a + n + 1, d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+
+    // Skirt around the tile hides cracks between levels.
+    const finalPos = Array.from(pos);
+    const finalUv = Array.from(uv);
+    const finalTuv = Array.from(tuv);
+    const perimeter = [];
+    for (let i = 0; i <= n; i++) perimeter.push(i);
+    for (let j = 1; j <= n; j++) perimeter.push(j * (n + 1) + n);
+    for (let i = n - 1; i >= 0; i--) perimeter.push(n * (n + 1) + i);
+    for (let j = n - 1; j >= 1; j--) perimeter.push(j * (n + 1));
+    const depth = Math.min(0.003, 0.00012 + 0.006 / size * 4);
+    const start = count;
+    for (const k of perimeter) {
+      const len = Math.hypot(pos[k * 3], pos[k * 3 + 1], pos[k * 3 + 2]);
+      const s = 1 - depth / len;
+      finalPos.push(pos[k * 3] * s, pos[k * 3 + 1] * s, pos[k * 3 + 2] * s);
+      finalUv.push(uv[k * 2], uv[k * 2 + 1]);
+      finalTuv.push(tuv[k * 2], tuv[k * 2 + 1]);
+    }
+
+
+    let normalTex = null;
+    if (elev) {
+      const M = 128;
+      const data = new Uint8Array(M * M * 4);
+      const midLat = tileLat(y + 0.5, z);
+      const meters = 40075016 * Math.cos(midLat * D) / size;
+      const step = 1 / M;
+      const relief = z <= 4 ? 2.5 : z <= 7 ? 1.5 : 0.9;
+      for (let j = 0; j < M; j++) {
+        for (let i = 0; i < M; i++) {
+          const u = (i + 0.5) / M, w = (j + 0.5) / M;
+          const dx = (Math.max(0, sample(Math.min(1, u + step), w)) - Math.max(0, sample(Math.max(0, u - step), w)));
+          const dy = (Math.max(0, sample(u, Math.max(0, w - step))) - Math.max(0, sample(u, Math.min(1, w + step))));
+          const sx = dx / ((Math.min(1,u+step)-Math.max(0,u-step)) * meters) * relief;
+          const sy = dy / ((Math.min(1,w+step)-Math.max(0,w-step)) * meters) * relief;
+          const len = Math.hypot(sx, sy, 1);
+          const nx = -sx / len, ny = -sy / len;
+          const k = ((M - 1 - j) * M + i) * 4;
+          data[k] = Math.round((nx + 1) * 127.5);
+          data[k + 1] = Math.round((ny + 1) * 127.5);
+          data[k + 2] = Math.round((1 / len + 1) * 127.5);
+          data[k + 3] = 255;
+        }
+      }
+      normalTex = new THREE.DataTexture(data, M, M, THREE.RGBAFormat, THREE.UnsignedByteType);
+      normalTex.magFilter = THREE.LinearFilter;
+      normalTex.minFilter = THREE.LinearFilter;
+      normalTex.needsUpdate = true;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(finalPos, 3));
+    g.setAttribute("uv", new THREE.Float32BufferAttribute(finalUv, 2));
+    g.setAttribute("tileUv", new THREE.Float32BufferAttribute(finalTuv, 2));
+    g.setIndex(finalPos.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(idx, 1) : new THREE.Uint16BufferAttribute(idx, 1));
+    g.computeBoundingSphere();
+    return { g, normalTex, heights };
+  }
+
+  const flatNormal = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1, THREE.RGBAFormat);
+  flatNormal.needsUpdate = true;
+
+  async function loadTile(t) {
+    active++;
+    t.state = "loading";
+    const { z, x, y } = t;
+    try {
+      const ez = Math.max(1, Math.min(z, z <= 6 ? z : z - 2));
+      const f = 2 ** (z - ez);
+      const ex = Math.floor(x / f), ey = Math.floor(y / f);
+      const [c, elev] = await Promise.all([
+        colorCanvas(z, x, y),
+        sharedLoad("https://s3.amazonaws.com/elevation-tiles-prod/terrarium/" + ez + "/" + ex + "/" + ey + ".png", "elev").catch(() => null),
+      ]);
+      if (!wanted.has(t.key) && tiles.size > maxTiles) {
+        tiles.delete(t.key);
+        return;
+      }
+      const built = buildGeometry(z, x, y, elev, ez);
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          ...earthMat.uniforms,
+          uTile: { value: tex }, uTileNormal: { value: built.normalTex || flatNormal },
+          uFade: { value: 0 }, uHasRelief: { value: built.normalTex ? 1 : 0 },
+        },
+        vertexShader: vert, fragmentShader: frag,
+        transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
+        polygonOffset: true, polygonOffsetFactor: -1 - z * 0.1, polygonOffsetUnits: -1 - z,
+      });
+      const mesh = new THREE.Mesh(built.g, mat);
+      mesh.matrixAutoUpdate = false;
+      group.add(mesh);
+      t.mesh = mesh; t.tex = tex; t.normal = built.normalTex; t.heights = built.heights;
+      t.state = "ready";
+      loaded++;
+    } catch (e) {
+      t.state = "failed";
+      t.failedAt = performance.now();
+      failures++;
+    } finally {
+      active--;
+      pump();
+    }
+  }
+
+  function remove(t) {
+    if (t.mesh) {
+      group.remove(t.mesh);
+      t.mesh.geometry.dispose();
+      t.mesh.material.dispose();
+      t.tex.dispose();
+      if (t.normal) t.normal.dispose();
+    }
+    tiles.delete(t.key);
+  }
+
+  function pump() {
+    while (active < maxActive && queue.length) {
+      const t = queue.shift();
+      if (!wanted.has(t.key)) { if (t.state === "queued") tiles.delete(t.key); continue; }
+      if (t.state === "queued") loadTile(t);
+    }
+  }
+
+  const ray = new THREE.Vector3();
+  const hit = new THREE.Vector3();
+  function intersect(nx, ny) {
+    ray.set(nx, ny, 0.5).unproject(camera).sub(camera.position).normalize();
+    const b = camera.position.dot(ray);
+    const c = camera.position.lengthSq() - 1;
+    const disc = b * b - c;
+    if (disc < 0) return null;
+    const t = -b - Math.sqrt(disc);
+    if (t < 0) return null;
+    return hit.copy(camera.position).addScaledVector(ray, t);
+  }
+
+  function toLatLon(p) {
+    const lat = Math.asin(Math.max(-1, Math.min(1, p.y / p.length()))) / D;
+    // inverse of latLonToVec3
+    const theta = Math.atan2(p.z, -p.x);
+    let lon = theta / D - 180;
+    lon = ((lon + 540) % 360) - 180;
+    return [lat, lon];
+  }
+
+  function select(view) {
+    const alt = view.dist - 1;
+    if (alt > 2.6) {
+      wanted = new Set();
+      queue = [];
+      for (const t of [...tiles.values()]) if (t.state !== "loading") t.retiring = true;
+      return;
+    }
+    // Choose level so a tile covers roughly a third of the visible height.
+    let z = Math.floor(Math.log2(16.0 / Math.max(alt, 0.0001)));
+    z = Math.max(2, Math.min(isPhone ? 11 : 12, z));
+    const points = [];
+    for (let j = 0; j <= 12; j++) for (let i = 0; i <= 12; i++) {
+      const p = intersect(-1.05 + i / 12 * 2.1, -1.05 + j / 12 * 2.1);
+      if (p) points.push(toLatLon(p));
+    }
+    points.push([view.lat, view.lon]);
+
+    let chosen;
+    const limit = isPhone ? 24 : 40;
+    for (;;) {
+      chosen = new Map();
+      for (const [lat, lon] of points) {
+        if (Math.abs(lat) > 85) continue;
+        const [fx, fy] = lonLatToTile(lat, lon, z);
+        const x = wrap(Math.floor(fx), z), y = Math.max(0, Math.min(2 ** z - 1, Math.floor(fy)));
+        chosen.set(z + "/" + x + "/" + y, { z, x, y });
+      }
+      if (chosen.size <= limit || z <= 2) break;
+      z--;
+    }
+    const list = [];
+    const seen = new Set();
+    // Coarser parent level gives an immediate, continuous base.
+    if (z > 2) {
+      for (const t of chosen.values()) {
+        const pz = z - 1, px = Math.floor(t.x / 2), py = Math.floor(t.y / 2);
+        const k = pz + "/" + px + "/" + py;
+        if (!seen.has(k)) { seen.add(k); list.push({ z: pz, x: px, y: py }); }
+      }
+    }
+    const center = lonLatToTile(view.lat, view.lon, z);
+    const fine = [...chosen.values()].sort((a, b) => Math.hypot(a.x + .5 - center[0], a.y + .5 - center[1]) - Math.hypot(b.x + .5 - center[0], b.y + .5 - center[1]));
+    list.push(...fine);
+    wanted = new Set(list.map((t) => t.z + "/" + t.x + "/" + t.y));
+    queue = [];
+    for (const d of list) {
+      const key = d.z + "/" + d.x + "/" + d.y;
+      let t = tiles.get(key);
+      if (t && t.state === "failed" && performance.now() - t.failedAt > 15000) { tiles.delete(key); t = null; }
+      if (!t) { t = { ...d, key, state: "queued", fade: 0 }; tiles.set(key, t); }
+      t.used = clock;
+      t.retiring = false;
+      if (t.state === "queued") queue.push(t);
+    }
+    for (const t of tiles.values()) if (!wanted.has(t.key)) t.retiring = true;
+    pump();
+    // Bound memory.
+    if (tiles.size > maxTiles) {
+      const old = [...tiles.values()].filter((t) => !wanted.has(t.key) && t.state !== "loading").sort((a, b) => a.used - b.used);
+      for (const t of old) { if (tiles.size <= maxTiles) break; remove(t); }
+    }
+  }
+
+  function update(dt, view) {
+    clock += dt;
+    const key = view.lat.toFixed(5) + "," + view.lon.toFixed(5) + "," + view.dist.toFixed(5);
+    if (key !== lastKey && (clock - (update.last || -1) > 0.12 || !lastKey)) {
+      lastKey = key;
+      update.last = clock;
+      camera.updateMatrixWorld();
+      select(view);
+    }
+    for (const t of [...tiles.values()]) {
+      if (t.state !== "ready") {
+        if (t.retiring && t.state !== "loading" && t.state !== "queued") remove(t);
+        continue;
+      }
+      const target = t.retiring ? 0 : 1;
+      // Keep old tiles until replacement tiles at the center are ready, to avoid flicker.
+      let waiting = false;
+      if (t.retiring && view.dist - 1 <= 2.6) {
+        waiting = [...wanted].some((k) => { const o = tiles.get(k); return o && o.state !== "ready" && o.state !== "failed" && o.z <= t.z; });
+        if (waiting && clock - t.used > 2.5) waiting = false;
+      }
+      if (!waiting) t.fade += (target - t.fade) * (1 - Math.exp(-dt * 8));
+      t.mesh.material.uniforms.uFade.value = t.fade;
+      // Render finer tiles after coarser ones.
+      t.mesh.renderOrder = -20 + t.z;
+      if (t.retiring && t.fade < 0.02) {
+        t.mesh.visible = false;
+        if (clock - t.used > 4) remove(t);
+      } else t.mesh.visible = true;
+    }
+    group.visible = view.dist - 1 <= 2.6 || group.children.length > 0;
+  }
+
+  function heightAt(lat, lon) {
+    let best = null;
+    for (const t of tiles.values()) {
+      if (t.state !== "ready" || t.fade < 0.05) continue;
+      if (best && best.z >= t.z) continue;
+      const [fx, fy] = lonLatToTile(lat, lon, t.z);
+      const x = wrap(Math.floor(fx), t.z);
+      if (x === t.x && Math.floor(fy) === t.y) best = t;
+    }
+    if (!best) return 0;
+    const [fx, fy] = lonLatToTile(lat, lon, best.z);
+    const u = fx - Math.floor(fx), w = fy - Math.floor(fy);
+    const i = Math.round(u * seg), j = Math.round(w * seg);
+    return best.heights[j * (seg + 1) + i];
+  }
+
+  function displacement(lat, lon, view) {
+    return heightAt(lat, lon) / EARTH_M * EXAG;
+  }
+
+  return {
+    update, heightAt, displacement, group,
+    stats: () => {
+      const arr = [...tiles.values()];
+      return { tiles: arr.length, ready: arr.filter((t) => t.state === "ready").length, visible: arr.filter((t) => t.mesh && t.mesh.visible).length, relief: arr.filter((t) => t.normal).length, maxZoom: Math.max(0, ...arr.filter((t) => t.state === "ready" && !t.retiring).map((t) => t.z)), failures, loaded, active };
+    },
+  };
+}
