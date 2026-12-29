@@ -136,6 +136,8 @@ const earthMat = new THREE.ShaderMaterial({
     "  float glint = step(0.80, gh) * twinkle * (1.0-smoothstep(0.1,0.5,length(gf))) * pow(max(dot(N,H),0.0), 55.0) * 0.8;",
     "  col += vec3(1.0, 0.96, 0.88) * (spec + glint) * ocean * shadow * smoothstep(0.0, 0.2, dot(N, L));",
     "  vec3 nightCol = day * 0.03 + vec3(0.003, 0.005, 0.012) + night * vec3(1.0, 0.84, 0.58) * 4.0;",
+    "  float closeNight = 1.0 - smoothstep(1.04, 1.5, length(uCamPos));",
+    "  nightCol = mix(nightCol, day * vec3(0.62, 0.68, 0.80) + night * vec3(1.0, 0.84, 0.58) * 0.65, closeNight);",
     "  col = mix(nightCol, col, dayMix);",
     "  float term = 1.0 - smoothstep(0.0, 0.3, abs(dot(N, L)));",
     "  col = mix(col, col * vec3(1.1, 0.9, 0.78), term * 0.45 * dayMix);",
@@ -235,7 +237,7 @@ const markerMat = new THREE.ShaderMaterial({
     "  vColor = aColor; vPhase = aPhase; vVis = aVis;",
     "  vec4 mv = modelViewMatrix * vec4(position, 1.0);",
     "  float zoom = clamp(3.0 / uCamDist, 0.6, 2.0);",
-    "  gl_PointSize = aSize * zoom * uPixelRatio * (0.92 + 0.08 * sin(uTime * 2.0 + aPhase));",
+    "  gl_PointSize = aSize * zoom * mix(0.5, 1.0, smoothstep(1.05, 1.8, uCamDist)) * uPixelRatio * (0.92 + 0.08 * sin(uTime * 2.0 + aPhase));",
     "  gl_Position = projectionMatrix * mv;",
     "}"].join("\n"),
   fragmentShader: [
