@@ -30,7 +30,24 @@
   <p class="eyebrow">A GARDEN SHAPED BY QUANTUM CHANCE</p>
   <h1>Quantum Garden</h1>
   <p class="subtitle">Every branch, leaf, and bloom is unique.</p>
+  <div class="garden-actions">
+    <button id="sound-toggle" type="button" aria-pressed="false" aria-label="Turn music on"><span class="sound-icon" aria-hidden="true">🔇</span><span class="sound-label">Tap for music</span></button>
+    <button id="what-is-this" type="button" aria-expanded="false" aria-controls="explainer"><span aria-hidden="true">ⓘ</span> What is this</button>
+  </div>
 </header>
+<section id="explainer" role="dialog" aria-modal="false" aria-labelledby="explainer-title" hidden>
+  <div class="explainer-head">
+    <h2 id="explainer-title">A garden unlike any other</h2>
+    <button id="explainer-close" type="button" aria-label="Close explanation">×</button>
+  </div>
+  <p>Real quantum random numbers from a physical quantum device at <strong>OTH Regensburg in Germany</strong> decide every plant’s shape, branch angles, colors, and bloom timing.</p>
+  <p>Quantum randomness is truly unpredictable, unlike the predictable patterns used by normal computer randomness. This exact garden has never existed before and never will again.</p>
+  <h3>Explore</h3>
+  <p><strong>Drag</strong> to look around, <strong>pinch</strong> (or scroll) to zoom, and <strong>tap</strong> to plant a seed. Use the <strong>music button</strong> to turn the gentle music on or off. Those same random numbers also shape the music as flowers bloom.</p>
+  <h3>Reading the bottom panel</h3>
+  <p><strong>Quantum feed</strong> shows whether live data is arriving. If it goes offline, your device supplies local randomness instead. <strong>Plants</strong> counts those growing now; <strong>bytes used</strong> counts random values consumed; <strong>buffered</strong> counts values waiting to be used. Each line below shows a random value in hexadecimal (like 0x6A), the plant it shaped, and the feature it decided.</p>
+  <button id="explainer-done" class="explainer-done" type="button">Explore the garden</button>
+</section>
 <footer id="telemetry" aria-label="Garden quantum telemetry">
   <div class="panel">
     <div class="status-row">

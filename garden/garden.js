@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { GardenFeed } from "./feed.js";
+import { GardenAudio, setupExplainer } from "./experience.js";
 
 const TAU = Math.PI * 2;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -632,6 +633,8 @@ let nextPlantAt=0;
 let pendingTaps=[];
 
 const feed=new GardenFeed(()=>renderHUD());
+const gardenAudio=new GardenAudio($("sound-toggle"));
+setupExplainer();
 
 function addMesh(plant,b){
  const geo=b.build();
@@ -758,6 +761,9 @@ function createPlant(target=null){
  const colorByte=take(plant,"flower color");
  plant.rotation=unit(angleByte)*TAU;
  plant.color=flowerColor(colorByte);
+ plant.bloomEvents=[];
+ plant.musicByte=colorByte;
+ gardenAudio.remember(colorByte);
  plant.leafColor=col("#0d6654").lerp(col("#278b54"),((seed%5)/4));
  const central=1-Math.hypot(x,z)/6;
  plant.height=(1.35+unit(lengthByte)*1.35)*(.65+.65*central*central);
@@ -802,16 +808,16 @@ function growStage(plant){
  const index=plant.stage;
  const b=new Builder();
  const now=plant.age;
- let curve,start=now,duration=1.8;
+ let curve,start=now,duration=1.8,bloomByte=0;
  let length,angle,bloomDelay;
 
  if(index<plant.branches.length){
    const ab=take(plant,"branch "+(index+1)+" angle");
    const lb=take(plant,"branch "+(index+1)+" length");
-   const tb=take(plant,"branch "+(index+1)+" bloom timing");
+   bloomByte=take(plant,"branch "+(index+1)+" bloom timing");
    angle=.48+unit(ab)*.72;
    length=.65+unit(lb)*1.05;
-   bloomDelay=.2+unit(tb)*2.8;
+   bloomDelay=.2+unit(bloomByte)*2.8;
 
    const t=.38+(index/Math.max(1,plant.branches.length-1))*.43;
    const origin=plant.trunk.getPoint(t);
@@ -831,10 +837,10 @@ function growStage(plant){
    // Terminal flower: angle, length and bloom timing each consume a byte.
    const ab=take(plant,"crown angle");
    const lb=take(plant,"crown length");
-   const tb=take(plant,"crown bloom timing");
+   bloomByte=take(plant,"crown bloom timing");
    angle=.03+unit(ab)*.30;
    length=.22+unit(lb)*.42;
-   bloomDelay=.15+unit(tb)*2.2;
+   bloomDelay=.15+unit(bloomByte)*2.2;
    const origin=plant.trunk.getPoint(1);
    curve=curveFrom(origin,plant.rotation+unit(ab)*TAU,angle,length,.3,plant.species===3?.5:0);
    tube(b,curve,.027,.015,start,1.0,col("#429c73"),col("#70bd91"),7,7);
@@ -860,6 +866,7 @@ function growStage(plant){
  const baseSize=[.53,.52,.43,.39,.48][plant.species];
  const size=baseSize*(terminal?1.18:.78+.25*(length%1));
  flower(b,plant,end,axis,size,start+duration*.72,start+duration+bloomDelay,index*.7);
+ plant.bloomEvents.push({at:start+duration+bloomDelay,byte:bloomByte});
  plant.flowers++;
 
  // Orchids produce a smaller companion blossom on the same branch.
@@ -1119,6 +1126,12 @@ function updateGarden(dt){
    }else if(p.stage<=p.branches.length&&p.age>=p.stageAt){
      if(growStage(p))changed=true;
    }
+   if(p.bloomEvents.length&&p.age>=p.bloomEvents[0].at){
+     while(p.bloomEvents.length&&p.age>=p.bloomEvents[0].at){
+       const event=p.bloomEvents.shift();
+       if(!p.wilting)gardenAudio.bloom(event.byte,p.name);
+     }
+   }
    p.material.uniforms.uAge.value=p.age;
    p.material.uniforms.uWilt.value=p.wilt;
  }
@@ -1205,6 +1218,7 @@ window.__quantumGarden={
    };
  },
  log:()=>feed.log.slice(),
+ audio:()=>gardenAudio.state,
  // Used for bounded lifecycle verification; advances the same simulation.
  advance:(seconds)=>{const steps=Math.ceil(seconds/.1);for(let i=0;i<steps;i++){simTime+=.1;uTime.value=simTime;updateGarden(.1);}hudDirty=true;flushHUD();render();}
 };

@@ -30,3 +30,19 @@ button:focus-visible{outline:2px solid #8ff0d0;outline-offset:2px}
 .collapsed #details{display:none}
 @media(min-width:721px){.intro{left:40px;top:calc(var(--site-tabs-height) + 34px)}h1{font-size:60px}.subtitle{font-size:15px}}
 @media(max-width:380px){.hint{max-width:55%;line-height:1.3}.meta{flex-direction:column;gap:3px}}
+
+.garden-actions{display:flex;gap:8px;margin-top:14px;text-shadow:none}
+.garden-actions button,#explainer button{background:rgba(5,20,28,.78);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border:1px solid rgba(158,233,207,.28);color:#eaf5ef}
+.garden-actions button{pointer-events:auto;display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:38px;padding:7px 13px;border-radius:20px;font-size:12px;font-weight:600}
+.sound-icon{font-size:15px;line-height:1}
+#sound-toggle[aria-pressed="true"]{background:rgba(23,83,72,.84);border-color:rgba(143,240,208,.5)}
+#explainer{position:fixed;z-index:20;top:calc(var(--site-tabs-height) + 172px);left:50%;transform:translateX(-50%);width:min(440px,calc(100% - 28px));max-height:calc(100dvh - var(--site-tabs-height) - 190px - env(safe-area-inset-bottom));overflow-y:auto;overscroll-behavior:contain;padding:15px 17px 14px;border:1px solid rgba(158,233,207,.28);border-radius:18px;background:rgba(4,15,23,.94);box-shadow:0 18px 55px rgba(0,0,0,.4);backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px);font-size:13.5px;line-height:1.37;color:#d5e5df;touch-action:pan-y}
+#explainer[hidden]{display:none}
+.explainer-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+#explainer h2{font:400 25px/1.1 Georgia,"Times New Roman",serif;letter-spacing:-.02em;margin:0;color:#f2faf5}
+#explainer h3{font-size:12px;letter-spacing:.08em;text-transform:uppercase;color:#9ce5ce;margin:10px 0 4px}
+#explainer p{margin:0 0 7px}
+#explainer strong{color:#f4fbf7;font-weight:600}
+#explainer-close{flex:none;width:34px;height:34px;border-radius:50%;padding:0;font-size:22px;line-height:1}
+#explainer .explainer-done{display:block;width:100%;margin-top:10px;min-height:40px;border-radius:11px;background:#a5e8cf;color:#08251f;border-color:#a5e8cf;font-size:14px;font-weight:650}
+@media(min-width:721px){#explainer{left:40px;transform:none;top:calc(var(--site-tabs-height) + 215px)}}
