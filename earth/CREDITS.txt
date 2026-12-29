@@ -23,7 +23,7 @@ Rendering
 - Country outlines, state and province borders, and place names: Natural Earth (public domain, https://www.naturalearthdata.com).
 
 Detailed surface
-- Streaming imagery: NASA GIBS, Blue Marble and Landsat WELD (public domain).
+- Streaming imagery: NASA GIBS, Blue Marble shaded relief and bathymetry (public domain).
 - Elevation: Mapzen Terrain Tiles on AWS Open Data (https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
 
 Optional live layers

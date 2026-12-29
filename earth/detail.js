@@ -33,7 +33,7 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
   const baseFrag = earthMat.fragmentShader;
   const frag = baseFrag
     .replace("varying vec2 vUv; varying vec3 vN; varying vec3 vW;", "varying vec2 vUv; varying vec2 vTile; varying vec3 vN; varying vec3 vW; uniform sampler2D uTile, uTileNormal; uniform float uFade, uHasRelief, uSharp;")
-    .replace("vec3 day = baseDay(vUv);", "vec2 tp = vec2(1.0 / 256.0); vec3 tc = texture2D(uTile, vTile).rgb; vec3 avg = 0.25 * (texture2D(uTile, vTile + vec2(tp.x,0.0)).rgb + texture2D(uTile, vTile - vec2(tp.x,0.0)).rgb + texture2D(uTile, vTile + vec2(0.0,tp.y)).rgb + texture2D(uTile, vTile - vec2(0.0,tp.y)).rgb); float footprint = max(length(dFdx(vTile)),length(dFdy(vTile))) * 256.0; vec3 day = clamp(tc + (tc-avg) * uSharp * (1.0-smoothstep(1.0,2.5,footprint)),0.0,1.0);")
+    .replace("vec3 day = baseDay(vUv);", "vec3 baseC = baseDay(vUv); vec2 tp = vec2(1.0 / 256.0); vec3 tc = texture2D(uTile, vTile).rgb; vec3 avg = 0.25 * (texture2D(uTile, vTile + vec2(tp.x,0.0)).rgb + texture2D(uTile, vTile - vec2(tp.x,0.0)).rgb + texture2D(uTile, vTile + vec2(0.0,tp.y)).rgb + texture2D(uTile, vTile - vec2(0.0,tp.y)).rgb); float footprint = max(length(dFdx(vTile)),length(dFdy(vTile))) * 256.0; vec3 tday = clamp(tc + (tc-avg) * uSharp * (1.0-smoothstep(1.0,2.5,footprint)),0.0,1.0); float oceanM = smoothstep(0.25,0.7,texture2D(uSpec, vUv).r); tday = mix(tday, baseC, oceanM); vec2 eD = min(vTile, 1.0 - vTile); float edgeF = smoothstep(0.0, 0.035, min(eD.x, eD.y)); vec3 day = tday;")
     .replace("vec3 Nr = normalize(N + (T * nTex.x + B * nTex.y) * 0.45);",
       "vec3 tileN = texture2D(uTileNormal, vTile).xyz * 2.0 - 1.0; vec3 Nr = uHasRelief > 0.5 ? normalize(N + (E * tileN.x + Nn * tileN.y) * (1.0 - texture2D(uSpec, vUv).r * 0.85)) : normalize(N + (E * nTex.x + Nn * nTex.y) * 0.45);")
     .replace("gl_FragColor = vec4(col, 1.0);", "float tileLatDeg = vUv.y * 180.0 - 90.0; float polar = smoothstep(-63.0,-56.0,tileLatDeg) * (1.0-smoothstep(78.0,83.0,tileLatDeg)); float tileAlpha = uFade * polar * smoothstep(-0.01,0.025,dot(N,V)); if(tileAlpha < 0.002) discard; gl_FragColor = vec4(col, tileAlpha);");
@@ -61,7 +61,6 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
   }
   const gibs = (layer, z, x, y) => "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/" + layer + "/" + z + "/" + y + "/" + x + ".jpeg";
   const BM = "BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8";
-  const LS = "Landsat_WELD_CorrectedReflectance_TrueColor_Global_Annual/default/2000-12-01/GoogleMapsCompatible_Level12";
 
   // Parent imagery and elevation are shared by several child tiles.
   const shared = new Map();
@@ -114,47 +113,14 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
     return c;
   }
 
+  // One consistent, cloud-free mosaic at every zoom: NASA Blue Marble (shaded relief +
+  // bathymetry). Landsat WELD was dropped: its scenes carry black no-data blocks, bright
+  // scene borders and swath-to-swath colour shifts, which drew the squares and white seams.
   async function colorCanvas(z, x, y) {
     const c = document.createElement("canvas");
     c.width = c.height = 256;
     const g = c.getContext("2d", { willReadFrequently: true });
-    const midLat=tileLat(y+.5,z);
-    if (z >= 7 && midLat > -56 && midLat < 83) {
-      try {
-        const iz=Math.min(z,12), f=2**(z-iz);
-        const ix=Math.floor(x/f),iy=Math.floor(y/f);
-        const url=gibs(LS,iz,ix,iy);
-        let bm;
-        if(f===1) bm=await bitmap(url);
-        else bm=(await sharedLoad(url,"image")).bm;
-        const sw=bm.width/f;
-        g.imageSmoothingEnabled=true;g.imageSmoothingQuality="high";
-        g.drawImage(bm,(x-ix*f)*sw,(y-iy*f)*sw,sw,sw,0,0,256,256);
-        if(f===1)bm.close();
-        const data=g.getImageData(0,0,256,256);
-        const d=data.data;
-        let black=0,samples=0;
-        for(let i=0;i<d.length;i+=64){samples++;if(d[i]+d[i+1]+d[i+2]<18)black++;}
-        if(black===0)return c;
-        if(black<samples) {
-          const base=document.createElement("canvas");base.width=base.height=256;
-          const bg=base.getContext("2d",{willReadFrequently:true});
-          await baseCanvas(z,x,y,base,bg);
-          const b=bg.getImageData(0,0,256,256).data;
-          // Fill only missing parts of Landsat imagery instead of discarding the whole tile.
-          for(let i=0;i<d.length;i+=4) {
-            const a=smooth(6,24,d[i]+d[i+1]+d[i+2]);
-            d[i]=b[i]+(d[i]-b[i])*a;
-            d[i+1]=b[i+1]+(d[i+1]-b[i+1])*a;
-            d[i+2]=b[i+2]+(d[i+2]-b[i+2])*a;
-            d[i+3]=255;
-          }
-          g.putImageData(data,0,0);
-          return c;
-        }
-      } catch {}
-    }
-    return baseCanvas(z,x,y,c,g);
+    return baseCanvas(z, x, y, c, g);
   }
 
   function buildGeometry(z, x, y, elev, ez) {
@@ -183,11 +149,15 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
       return (a * (1 - tx) + b * tx) * (1 - ty) + (c * (1 - tx) + d * tx) * ty;
     }
 
+    // Vertices sit on a grid that extends PAD past each tile edge, so neighbouring
+    // tiles overlap slightly instead of leaving hairline cracks.
+    const PAD = 0.75 / 256; // ~0.75 source texel
+    const ext = (k) => -PAD + (k / n) * (1 + 2 * PAD);
     for (let j = 0; j <= n; j++) {
-      const w = j / n;
-      const lat = tileLat(y + w, z);
+      const w = ext(j);
+      const lat = tileLat(Math.max(0, Math.min(size, y + w)), z);
       for (let i = 0; i <= n; i++) {
-        const u = i / n;
+        const u = ext(i);
         const lon = (x + u) / size * 360 - 180;
         const k = j * (n + 1) + i;
         const h = Math.max(0, sample(u, w));
@@ -195,9 +165,13 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
         const r = 1 + polarWeight(lat) * (0.00008 + h / EARTH_M * EXAG * Math.min(1, Math.max(0.25, (z - 2) / 5)));
         latLonToVec3(lat, lon, r, v);
         pos.set([v.x, v.y, v.z], k * 3);
-        uv[k * 2] = (lon + 180) / 360;
+        uv[k * 2] = (((lon + 180) / 360) % 1 + 1) % 1;
+        if (x + u < 0) uv[k * 2] = 0;
         uv[k * 2 + 1] = (lat + 90) / 180;
-        tuv[k * 2] = u; tuv[k * 2 + 1] = 1 - w;
+        // Half-texel inset: edge vertices never sample past the texel centres, so
+        // clamped edges and mip levels cannot bleed a border colour.
+        tuv[k * 2] = (0.5 + Math.max(0, Math.min(1, u)) * 255) / 256;
+        tuv[k * 2 + 1] = 1 - (0.5 + Math.max(0, Math.min(1, w)) * 255) / 256;
       }
     }
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
@@ -223,7 +197,8 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
       finalUv.push(uv[k * 2], uv[k * 2 + 1]);
       finalTuv.push(tuv[k * 2], tuv[k * 2 + 1]);
     }
-
+    // No skirt walls: tiles draw with depthTest off, so a skirt would paint over
+    // neighbouring tiles and show as pale lines. The PAD overlap closes the cracks instead.
 
     let normalTex = null;
     if (elev) {
@@ -288,6 +263,7 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
       tex.anisotropy = Math.min(quality > 0 ? 4 : 16, renderer.capabilities.getMaxAnisotropy());
       tex.minFilter = THREE.LinearMipmapLinearFilter;
       tex.magFilter = THREE.LinearFilter;
+      tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
       const mat = new THREE.ShaderMaterial({
         uniforms: {
           ...earthMat.uniforms,
@@ -457,7 +433,15 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
       // Keep old tiles until replacement tiles at the center are ready, to avoid flicker.
       let waiting = false;
       if (t.retiring && view.dist - 1 <= 2.6) {
-        waiting = [...wanted].some((k) => { const o = tiles.get(k); return o && o.state !== "ready" && o.state !== "failed" && o.z <= t.z; });
+        // Hold this tile until every wanted tile that overlaps it (children included) is ready.
+        waiting = [...wanted].some((k) => {
+          const o = tiles.get(k);
+          if (!o || o.state === "ready" || o.state === "failed") return false;
+          const za = Math.min(o.z, t.z), f = 2 ** Math.abs(o.z - t.z);
+          const ox = o.z > za ? Math.floor(o.x / f) : o.x, oy = o.z > za ? Math.floor(o.y / f) : o.y;
+          const tx = t.z > za ? Math.floor(t.x / f) : t.x, ty = t.z > za ? Math.floor(t.y / f) : t.y;
+          return ox === tx && oy === ty;
+        });
         if (waiting && clock - t.used > 2.5) waiting = false;
       }
       if (!waiting) t.fade += (target - t.fade) * (1 - Math.exp(-dt * 8));
