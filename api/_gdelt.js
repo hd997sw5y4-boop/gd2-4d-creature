@@ -43,19 +43,26 @@ async function readZipLines(response,onLine,maxLines=5000) {
  }
 }
 
-export async function loadGdelt() {
+export async function loadGdelt(hoursAgo=0) {
  const jobs=[];
- for(const translated of [false,true]) {
+ for(const translated of (hoursAgo?[false]:[false,true])) {
   const name=translated?"GDELT (multilingual)":"GDELT";
   const index="https://data.gdeltproject.org/gdeltv2/"+(translated?"lastupdate-translation.txt":"lastupdate.txt");
   jobs.push((async()=>{
    try {
     const signal=AbortSignal.timeout(7500);
+    let url;
+    if(hoursAgo) {
+      const t=Math.floor((Date.now()-hoursAgo*3600000)/(15*60000))*15*60000;
+      const stamp=new Date(t).toISOString().replace(/[-:T]/g,"").slice(0,14);
+      url="https://data.gdeltproject.org/gdeltv2/"+stamp+(translated?".translation.gkg.csv.zip":".gkg.csv.zip");
+    } else {
     const listing=await (await fetchOK(index,signal)).text();
     const suffix=translated?".translation.gkg.csv.zip":".gkg.csv.zip";
     const line=listing.split(/\r?\n/).find(l=>l.trim().endsWith(suffix)&& (translated||!l.includes(".translation.")));
     if(!line)throw new Error("GDELT listing unavailable");
-    const url=line.trim().split(/\s+/).pop().replace(/^http:/,"https:");
+    url=line.trim().split(/\s+/).pop().replace(/^http:/,"https:");
+    }
     if(!url.startsWith("https://data.gdeltproject.org/"))throw new Error("Invalid GDELT URL");
     let response;
     try{response=await fetchOK(url,signal);}
@@ -70,7 +77,7 @@ export async function loadGdelt() {
     const perDomain=new Map();
     await readZipLines(response,line=>{
      const f=line.split("\t");
-     if(f.length<27||items.length>=150)return;
+     if(f.length<27||items.length>=(hoursAgo?80:150))return;
      const titleMatch=f[26].match(/<PAGE_TITLE>([\s\S]*?)<\/PAGE_TITLE>/i);
      if(!titleMatch)return;
      const title=cleanText(titleMatch[1]);
@@ -96,7 +103,8 @@ export async function loadGdelt() {
      if(!loc)loc=locations.find(l=>l.type===4||l.type===3)||locations[0];
      perDomain.set(domain,(perDomain.get(domain)||0)+1);
      const pub=f[26].match(/<PAGE_PRECISEPUBTIMESTAMP>(\d+)<\/PAGE_PRECISEPUBTIMESTAMP>/);
-     const time=date(pub?.[1]||f[1]);
+     const exact=date(pub?.[1]);
+     const time=Number.isFinite(exact)?exact:date(f[1]);
      const lang=(f[25]||"").match(/srclc:([^;]+)/)?.[1]||"eng";
      items.push({title,summary:"",desc:"",link,time,source:domain+" · GDELT",geo:loc,language:lang,themes:f[7]||""});
     });
@@ -107,4 +115,13 @@ export async function loadGdelt() {
  }
 
  return Promise.all(jobs);
+}
+
+let history=null;
+export async function loadGdeltHistory() {
+ if(history&&Date.now()-history.at<history.ttl)return history.data;
+ const jobs=await Promise.all([30,48,66].map(h=>loadGdelt(h).then(r=>r[0])));
+ const data=jobs.flatMap(r=>r.items);
+ history={at:Date.now(),ttl:jobs.every(r=>r.ok)?6*3600000:15*60000,data};
+ return data;
 }

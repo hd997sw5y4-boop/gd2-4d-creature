@@ -15,7 +15,7 @@ const DEFS=[
  {id:"wind",name:"Wind",desc:"Open-Meteo · surface wind",color:"#b9dcff",refresh:1800},
  {id:"aurora",name:"Aurora",desc:"NOAA SWPC forecast",color:"#4dffac",refresh:600},
  {id:"satellites",name:"Satellites",desc:"CelesTrak · Starlink in gold",color:"#c4b5fd",refresh:7200},
- {id:"webcams",name:"Webcams",desc:"Public cameras · United States, Finland & Singapore",color:"#ff9ed8",refresh:180},
+ {id:"webcams",name:"Webcams",desc:"US: California, Washington, Iowa, Texas & Kentucky · Finland & Singapore",color:"#ff9ed8",refresh:180},
 ];
 
 const seenDefinitions=new Set();

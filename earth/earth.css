@@ -178,3 +178,10 @@ h1 { margin: 0; font-size: 18px; font-weight: 650; letter-spacing: .2px; display
 
 .layers-foot{justify-content:space-between;gap:16px;}
 .layers-foot #layers-reset{margin-left:auto;}
+
+.time-options{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;padding:0 3px;}
+.time-options .chip{justify-content:center;padding:0 3px;height:34px;font-size:12px;white-space:nowrap;}
+#time-note{margin:7px 3px 0;}
+.story-age{display:block;font-size:11px;color:var(--muted);margin-top:2px;}
+.news-coverage{color:#f2d79d;}
+#news-updated:empty{display:none;}

@@ -7,7 +7,7 @@
 import GAZ from "./_gazetteer.json" with { type: "json" };
 import COUNTRY_CODES from "./_countries.json" with { type: "json" };
 import { makeSummary, trimSummary } from "./_summary.js";
-import { loadGdelt } from "./_gdelt.js";
+import { loadGdelt, loadGdeltHistory } from "./_gdelt.js";
 const TTL_MS = 5 * 60_000;
 
 const FEEDS = [
@@ -107,9 +107,14 @@ function parseFeed(xml) {
       if (lm) link = decode(lm[1]);
     }
     const desc = decode(tag(b, "description")) || decode(tag(b, "summary"));
-    const dateStr = decode(tag(b, "pubDate")) || decode(tag(b, "published")) || decode(tag(b, "updated")) || decode(tag(b, "dc:date"));
-    const normalizedDate=dateStr.replace(/\bUT$/,"GMT").replace(/\bEST$/,"-0500").replace(/\bEDT$/,"-0400");
-  const t = Date.parse(normalizedDate);
+    const zones={UT:"+0000",UTC:"+0000",GMT:"+0000",EST:"-0500",EDT:"-0400",CST:"-0600",CDT:"-0500",MST:"-0700",MDT:"-0600",PST:"-0800",PDT:"-0700",IST:"+0530"};
+    let t=NaN;
+    for(const name of ["pubDate","published","dc:date","atom:published","updated","atom:updated"]) {
+      const value=decode(tag(b,name));
+      if(!value)continue;
+      const candidate=Date.parse(value.replace(/\b(UT|UTC|GMT|EST|EDT|CST|CDT|MST|MDT|PST|PDT|IST)$/,z=>zones[z]));
+      if(Number.isFinite(candidate)){t=candidate;break;}
+    }
     const summary = title ? makeSummary(["description", "summary", "content:encoded", "content", "media:description", "media:group"].map((name) => {
       const raw = tag(b, name);
       return name === "media:group" ? (raw && tag(raw, "media:description")) : raw;
@@ -333,28 +338,123 @@ async function build() {
   for(const g of gdelt)sources.push({source:g.source,feed:g.feed,ok:g.ok,items:g.items.length});
   for(let i=0;i<150;i++)for(const g of gdelt)if(g.items[i])add(g.items[i],g.items[i].source,"world",true);
 
-  const byTime=(a,b)=>(Date.parse(b.time||0)||0)-(Date.parse(a.time||0)||0);
-  located.sort(byTime);unlocated.sort(byTime);
-  const rss=located.filter(x=>!x.gdelt),geo=located.filter(x=>x.gdelt);
-  const gCount=Math.min(180,geo.length);
-  const chosenG=geo.slice(0,gCount);
-  const chosenR=balanced(rss,800-60-gCount);
-  const selected=[...chosenR,...chosenG].sort(byTime);
-  const extra=Math.max(0,800-selected.length);
-  const other=balanced(unlocated,Math.min(60,extra));
-  selected.push(...balanced(rss.filter(x=>!chosenR.includes(x)),Math.max(0,800-selected.length-other.length)));
-  selected.sort(byTime);other.sort(byTime);
-  return {
-   updated:new Date().toISOString(),
-   feedsOk:sources.filter(x=>x.ok).length,
-   feedsTotal:sources.length,
-   rssFeedsOk:sources.slice(0,FEEDS.length).filter(x=>x.ok).length,
-   rssFeedsTotal:FEEDS.length,
-   gdeltCount:selected.filter(x=>x.gdelt).length,
-   locatedCount:located.length,
-   stories:selected,unlocated:other,sources,
-   attribution:"Headlines link to their publishers. Locations: GeoNames and GDELT Project."
-  };
+   return {
+    updated:new Date().toISOString(),
+    feedsOk:sources.filter(x=>x.ok).length,
+    feedsTotal:sources.length,
+    rssFeedsOk:sources.slice(0,FEEDS.length).filter(x=>x.ok).length,
+    rssFeedsTotal:FEEDS.length,
+    locatedCount:located.length,
+    stories:located,unlocated,sources,
+    attribution:"Headlines link to their publishers. Locations: GeoNames and GDELT Project."
+   };
+}
+
+// Warm function instances retain stories across refreshes. Cold instances rebuild
+// from the current RSS feeds, RSS archives still present in those feeds, and GDELT.
+const HISTORY_MS=72*3600000;
+let history=new Map();
+let historyStarted=new Date().toISOString();
+function storyTime(s) {
+ if(!s.time)return NaN;
+ return Date.parse(s.time);
+}
+function mergeHistory(items) {
+ const now=Date.now();
+ for(const [key,s] of history) {
+  const reference=Number.isFinite(storyTime(s))?storyTime(s):s.seenAt;
+  if(now-reference>HISTORY_MS)history.delete(key);
+ }
+ const titles=new Map();
+ for(const [key,s] of history)titles.set(titleKey(s.title),key);
+ for(const entry of items) {
+  const s=entry.story||entry;
+  const link=linkKey(s.link),title=titleKey(s.title);
+  const previousKey=history.has(link)?link:titles.get(title);
+  const previous=previousKey?history.get(previousKey):null;
+  const t=storyTime(s);
+  if(Number.isFinite(t)&&now-t>HISTORY_MS)continue;
+  if(previous) {
+   // Do not make an existing story appear new merely because a feed updated it.
+   const old=storyTime(previous);
+   const time=Number.isFinite(old)&&Number.isFinite(t)?new Date(Math.min(old,t)).toISOString():(Number.isFinite(old)?previous.time:s.time);
+   const preferred=s.lat!=null?s:previous.lat!=null?previous:s;
+   history.set(previousKey,{...preferred,summary:s.summary||previous.summary||undefined,time:time||null,seenAt:previous.seenAt});
+  } else {
+   history.set(link,{...s,seenAt:now});
+   titles.set(title,link);
+  }
+ }
+ if(history.size>6000) {
+  const kept=[...history.entries()].sort((a,b)=>(storyTime(b[1])||b[1].seenAt)-(storyTime(a[1])||a[1].seenAt)).slice(0,6000);
+  history=new Map(kept);
+ }
+}
+function inWindow(s,hours,now=Date.now()) {
+ const t=storyTime(s);
+ if(!Number.isFinite(t))return hours===72;
+ return now-t<=hours*3600000;
+}
+const byTime=(a,b)=>(Date.parse(b.time)||0)-(Date.parse(a.time)||0);
+function selectWindow(hours,legacy=false) {
+ const now=Date.now();
+ const all=[...history.values()].filter(s=>legacy||inWindow(s,hours,now));
+ let chosen;
+ if(hours===72) {
+  // Give each day room so older stories are not crowded out by the latest news.
+  chosen=[];
+  const buckets=[[],[],[],[],[]];
+  for(const s of [...all].sort(byTime)) {
+   const age=(now-storyTime(s))/3600000;
+   const i=!Number.isFinite(age)?4:age<=24?0:age<=48?1:2;
+   buckets[i].push(s);
+  }
+  const caps=[420,180,140,0,20];
+  buckets.forEach((bucket,i)=>chosen.push(...balanced(bucket,caps[i])));
+  const used=new Set(chosen);
+  if(chosen.length<800)chosen.push(...[...all].sort(byTime).filter(s=>!used.has(s)));
+  chosen=chosen.slice(0,800);
+ } else {
+  const sorted=[...all].sort(byTime);
+  const located=sorted.filter(s=>s.lat!=null),unlocated=sorted.filter(s=>s.lat==null);
+  const rss=located.filter(s=>!s.gdelt),geo=located.filter(s=>s.gdelt);
+  chosen=[...balanced(geo,180),...balanced(rss,560),...balanced(unlocated,60)];
+  if(chosen.length<800) {
+   const used=new Set(chosen);
+   chosen.push(...sorted.filter(s=>!used.has(s)).slice(0,800-chosen.length));
+  }
+ }
+ chosen.sort(byTime);
+ const clean=s=>{const {seenAt,...rest}=s;if(!rest.summary)delete rest.summary;return rest;};
+ const stories=chosen.filter(s=>s.lat!=null).map(clean);
+ const unlocated=chosen.filter(s=>s.lat==null).map(clean);
+ const times=[...history.values()].map(storyTime).filter(Number.isFinite);
+ return {
+  ...cache,windowHours:hours,
+  stories,unlocated,
+  gdeltCount:stories.filter(s=>s.gdelt).length,
+  coverage:{
+   stored:history.size,
+   oldest:times.length?new Date(Math.min(...times)).toISOString():null,
+   olderThan24h:[...history.values()].filter(s=>now-storyTime(s)>24*3600000&&now-storyTime(s)<=HISTORY_MS).length,
+   olderThan48h:[...history.values()].filter(s=>now-storyTime(s)>48*3600000&&now-storyTime(s)<=HISTORY_MS).length,
+   historyStarted
+  }
+ };
+}
+
+function locateHistory(items) {
+ const stories=[],unlocated=[];
+ for(const it of items) {
+  if(!it.geo||!Number.isFinite(it.time))continue;
+  const parts=it.geo.place.split(",");
+  const story={title:it.title,link:it.link,source:it.source,time:new Date(it.time).toISOString(),
+   category:gdeltCategory(it),gdelt:true,language:it.language||"",
+   lat:it.geo.lat,lon:it.geo.lon,place:it.geo.place,
+   country:countryOf(it.geo.place)||countryOf(parts[parts.length-1].trim())};
+  stories.push(story);
+ }
+ return {stories,unlocated};
 }
 
 export default async function handler(req, res) {
@@ -363,14 +463,30 @@ export default async function handler(req, res) {
   if (req.method === "OPTIONS") { res.status(204).end(); return; }
   try {
     const now = Date.now();
+    const u=new URL(req.url||"/api/news","http://localhost");
+    const raw=String(req.query?.hours??u.searchParams.get("hours")??"");
+    const hours=[1,6,24,72].includes(Number(raw))?Number(raw):24;
     if (!cache || now - cacheAt > TTL_MS) {
-      if (!pending) pending = build().finally(() => { pending = null; });
+      if (!pending) pending = build().then(fresh=>{
+        if(fresh.feedsOk>0) {
+          mergeHistory([...fresh.stories,...fresh.unlocated]);
+          const {stories,unlocated,...meta}=fresh;
+          cache=meta;cacheAt=Date.now();
+        }
+        return fresh;
+      }).finally(() => { pending = null; });
       const fresh = await pending;
-      if (fresh.feedsOk > 0) { cache = fresh; cacheAt = Date.now(); }
-      else if (!cache) throw new Error("All news feeds failed");
+      if(!cache&&!fresh.feedsOk)throw new Error("All news feeds failed");
     }
+    if(hours===72) {
+      const older=await loadGdeltHistory();
+      const {stories,unlocated}=locateHistory(older);
+      mergeHistory([...stories,...unlocated]);
+    }
+    let payload=selectWindow(hours,!raw);
+    // Legacy clients without a time parameter still receive undated stories.
     res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=300");
-    res.status(200).json({ ...cache, cachedSeconds: Math.round((Date.now() - cacheAt) / 1000) });
+    res.status(200).json({ ...payload, cachedSeconds: Math.round((Date.now() - cacheAt) / 1000) });
   } catch (err) {
     res.setHeader("Cache-Control", "no-store");
     res.status(503).json({ error: "Live news feeds unavailable", detail: String(err && err.message || err), stories: [] });

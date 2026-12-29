@@ -514,20 +514,36 @@ function handleTap(x, y) {
 
 // ---------- card ----------
 const card = $("card");
-function timeAgo(iso) {
-  if (!iso) return "";
-  const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
-  if (m < 1) return "just now";
-  if (m < 60) return m + " min ago";
-  const h = Math.round(m / 60);
-  if (h < 48) return h + " h ago";
-  return Math.round(h / 24) + " days ago";
+function storyMillis(s) {
+  const value=typeof s==="object"&&s!==null?(s.time??s.pubDate??s.published??s.updated??null):s;
+  if(value==null||value==="")return NaN;
+  if(typeof value==="number")return value;
+  const g=String(value).match(/^(\d{4})(\d{2})(\d{2})T?(\d{2})(\d{2})(\d{2})Z?$/);
+  if(g)return Date.UTC(+g[1],+g[2]-1,+g[3],+g[4],+g[5],+g[6]);
+  return Date.parse(value);
+}
+function timeAgo(value) {
+  const t=storyMillis(value);
+  if(!Number.isFinite(t))return "Time unknown";
+  const m=Math.max(0,Math.floor((Date.now()-t)/60000));
+  if(m<1)return "just now";
+  if(m<60)return m+" min ago";
+  const h=Math.floor(m/60);
+  if(h<48)return h+" h ago";
+  return Math.floor(h/24)+" days ago";
+}
+function setAge(el,s) {
+  const t=storyMillis(s);
+  el.dataset.storyTime=Number.isFinite(t)?String(t):"";
+  el.textContent=timeAgo(s);
+  if(Number.isFinite(t))el.setAttribute("title",new Date(t).toLocaleString());
+  else el.removeAttribute("title");
 }
 function fillCard(s, siblings) {
   const cat = s.category in CAT_COLORS ? s.category : "world";
   $("card-cat").textContent = CAT_LABEL[cat];
   $("card-cat").style.setProperty("--cc", CAT_COLORS[cat]);
-  $("card-time").textContent = timeAgo(s.time);
+  setAge($("card-time"),s);
   $("card-title").textContent = s.title;
   const summary = $("card-summary");
   summary.textContent = s.summary || "";
@@ -549,6 +565,8 @@ function fillCard(s, siblings) {
       headline.className = "card-more-title";
       headline.textContent = o.title;
       b.appendChild(headline);
+      const age=document.createElement("small");age.className="story-age";
+      setAge(age,o);b.appendChild(age);
       if (o.summary) {
         const short = document.createElement("span");
         short.className = "card-more-summary";
@@ -591,7 +609,7 @@ function buildTicker() {
   if (!list.length) {
     const s = document.createElement("span");
     s.className = "src";
-    s.textContent = !newsOn ? "News layer is off" : newsError && !stories.length ? "Live news unavailable right now" : selectedCountry ? emptyCountryMessage() : stories.length ? "No current headlines for this topic" : "Loading live headlines…";
+    s.textContent = !newsOn ? "News layer is off" : newsError && !stories.length ? "Live news unavailable right now" : selectedCountry ? emptyCountryMessage() : stories.length ? "No headlines for this topic and time window" : "Loading live headlines…";
     track.appendChild(s);
     return;
   }
@@ -603,6 +621,10 @@ function buildTicker() {
       b.appendChild(dot);
       if (s.country) b.dataset.country = s.country;
       b.appendChild(document.createTextNode(s.title));
+      const age=document.createElement("span");age.className="src ticker-age";
+      setAge(age,s);
+      const sepAge=document.createElement("span");sepAge.className="src";sepAge.textContent=" · ";
+      b.append(sepAge,age);
       const src = document.createElement("span");
       src.className = "src";
       src.textContent = s.place ? " · " + s.place : " · " + s.source;
@@ -648,14 +670,17 @@ let newsController=null,weatherController=null,newsLast=0,weatherLast=0;
 async function loadNews() {
   if(!newsOn||document.hidden||newsController)return;
   const controller=new AbortController();newsController=controller;newsLast=Date.now();
+  const requestedWindow=timeWindow;
   try {
-    const r = await fetch("/api/news", { cache: "no-store",signal:AbortSignal.any ? AbortSignal.any([controller.signal,AbortSignal.timeout(20000)]) : controller.signal });
+    const r = await fetch("/api/news?hours="+requestedWindow, { cache: "no-store",signal:AbortSignal.any ? AbortSignal.any([controller.signal,AbortSignal.timeout(20000)]) : controller.signal });
     const d = await r.json();
-    if (!r.ok || !Array.isArray(d.stories) || d.stories.length === 0) throw new Error(d.error || "no stories");
-    if(controller.signal.aborted||!newsOn||document.hidden){newsLast=0;return;}
+    if (!r.ok || !Array.isArray(d.stories)) throw new Error(d.error || "no stories");
+    if(controller.signal.aborted||!newsOn||document.hidden||requestedWindow!==timeWindow)return;
     stories = d.stories;
     assignCountries();
     newsUpdated = d.updated;
+    newsCoverage=d.coverage||null;
+    timeLoading=false;
     unlocated = d.unlocated || [];
     newsError = false;
     buildMarkers();
@@ -663,10 +688,12 @@ async function loadNews() {
     if (!$("country-picker").hidden && countries.length) renderCountryList();
     $("live-pill").classList.remove("off");
   } catch (err) {
-    if(controller.signal.aborted){newsLast=0;return;}
+    if(controller.signal.aborted){if(!newsController||newsController===controller)newsLast=0;return;}
+    timeLoading=false;
     newsError = true;
     $("live-pill").classList.add("off");
-    if (!stories.length) { $("news-status").textContent = "Live news unavailable right now. Retrying…"; buildTicker(); }
+    updateNewsStatus();
+    if (!stories.length) buildTicker();
   } finally {if(newsController===controller)newsController=null;}
 }
 
@@ -815,9 +842,65 @@ function flagEmoji(code) {
 function normalizeSearch(s) {
   return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
 }
-function matchesFilter(s) {
-  return (filter === "all" || s.category === filter) && (!selectedCountry || s.country === selectedCountry.code);
+const TIME_WINDOWS={1:"Last hour",6:"Last 6 hours",24:"Last 24 hours",72:"Last 3 days"};
+let timeWindow=24,newsCoverage=null,timeLoading=false;
+function matchesTime(s) {
+  const t=storyMillis(s);
+  if(!Number.isFinite(t))return timeWindow===72;
+  return Date.now()-t<=timeWindow*3600000;
 }
+function matchesFilter(s) {
+  return matchesTime(s) && (filter === "all" || s.category === filter) && (!selectedCountry || s.country === selectedCountry.code);
+}
+function changeTimeWindow(hours) {
+  if(!TIME_WINDOWS[hours]||hours===timeWindow)return;
+  timeWindow=hours;
+  for(const b of document.querySelectorAll("[data-time-window]")) {
+    const active=Number(b.dataset.timeWindow)===hours;
+    b.classList.toggle("active",active);b.setAttribute("aria-pressed",String(active));
+  }
+  hideCard();
+  if(newsController){newsController.abort();newsController=null;}
+  timeLoading=newsOn;
+  newsLast=0;
+  applyFilter();
+  if(!$("country-picker").hidden&&countries.length)renderCountryList();
+  loadNews();
+}
+function initTimePicker() {
+  const list=document.querySelector("#layers-panel .layers-list");
+  if(!list)return;
+  const section=document.createElement("div");section.id="news-time-filter";
+  const h=document.createElement("h3");h.className="menu-section";h.textContent="News time";
+  const group=document.createElement("div");group.className="time-options";group.setAttribute("role","group");group.setAttribute("aria-label","News time window");
+  const labels={1:"Last hour",6:"6 hours",24:"24 hours",72:"3 days"};
+  for(const hours of [1,6,24,72]) {
+    const b=document.createElement("button");b.type="button";b.className="chip"+(hours===timeWindow?" active":"");
+    b.dataset.timeWindow=String(hours);b.textContent=labels[hours];
+    b.setAttribute("aria-label",TIME_WINDOWS[hours]);b.setAttribute("aria-pressed",String(hours===timeWindow));
+    b.addEventListener("click",()=>changeTimeWindow(hours));group.appendChild(b);
+  }
+  const note=document.createElement("p");note.id="time-note";note.className="status";
+  section.append(h,group,note);
+  list.insertBefore(section,list.firstChild);
+
+  setInterval(()=>{
+    if(document.hidden)return;
+    for(const el of document.querySelectorAll("[data-story-time]")) {
+      const text=el.dataset.storyTime?timeAgo(Number(el.dataset.storyTime)):"Time unknown";
+      if(el.textContent!==text)el.textContent=text;
+    }
+    const signature=timeWindow+":"+[...stories,...unlocated].map(s=>matchesTime(s)?"1":"0").join("");
+    if(lastTimeSignature&&signature!==lastTimeSignature) {
+      const x=tickerX;
+      applyFilter();
+      tickerX=x;
+      if(!$("country-picker").hidden&&countries.length)renderCountryList();
+    } else updateNewsStatus();
+    lastTimeSignature=signature;
+  },15000);
+}
+let lastTimeSignature="";
 function resolveCountry(s) {
   if (s.country || !s.place || !countryByName.size) return s.country || null;
   const name = s.place.trim();
@@ -851,28 +934,51 @@ function loadCountries() {
 
 function emptyCountryMessage() {
   if (!selectedCountry) return "";
-  const total = stories.filter((s) => s.country === selectedCountry.code).length;
-  if (!total) return "There are no current news stories in " + selectedCountry.name + ". Try another country or show all countries.";
+  const total = stories.filter((s) => s.country === selectedCountry.code && matchesTime(s)).length;
+  if (!total) return "There are no news stories in " + selectedCountry.name + " for this time window. Try a longer window or another country.";
   return "There are no current " + (CAT_LABEL[filter] || filter).toLowerCase() + " stories in " + selectedCountry.name + ". Try another topic.";
 }
 
 function updateNewsStatus() {
-  const t = newsUpdated ? new Date(newsUpdated) : null;
-  const time = t ? " · updated " + t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
   $("country-clear").hidden = !selectedCountry;
-  const empty = $("country-empty");
-  empty.hidden = true;
-  if (!selectedCountry) {
-    if (newsUpdated) {
-      const places = new Set(stories.map((s) => s.place)).size;
-      $("news-status").textContent = stories.length + " live stories at " + places + " places" + time;
-    }
-  } else {
-    const n = stories.filter(matchesFilter).length;
-    const topic = filter === "all" ? "" : CAT_LABEL[filter].toLowerCase() + " ";
-    $("news-status").textContent = n + " live " + topic + (n === 1 ? "story" : "stories") + " in " + selectedCountry.name + time;
-    if (!n && newsUpdated) { empty.textContent = emptyCountryMessage(); empty.hidden = false; }
+  const visible=stories.filter(matchesFilter);
+  const n=visible.length;
+  const empty=$("country-empty");
+  empty.hidden=true;
+  const topic=filter==="all"?"":CAT_LABEL[filter].toLowerCase()+" ";
+  const period={1:"last hour",6:"last 6 hours",24:"last 24 hours",72:"last 3 days"}[timeWindow];
+  let sparse="";
+  const now=Date.now();
+  if(timeWindow===72) {
+    const available=[...stories,...unlocated].filter(matchesFilter);
+    const day2=available.filter(s=>{const a=now-storyMillis(s);return a>24*3600000&&a<=48*3600000;}).length;
+    const day3=available.filter(s=>{const a=now-storyMillis(s);return a>48*3600000&&a<=72*3600000;}).length;
+    if(day2<20||day3<20)sparse="Older news coverage is limited: "+day2+" stories from 1–2 days ago and "+day3+" from 2–3 days ago. The saved history is temporary and may not cover all 3 days.";
   }
+  if(newsUpdated) {
+    let message=n+" live "+topic+(n===1?"story":"stories");
+    if(selectedCountry)message+=" in "+selectedCountry.name;
+    else message+=" at "+new Set(visible.map(s=>s.place)).size+" places";
+    message+=" · "+period;
+    if(timeLoading)message+=" · loading…";
+    if($("news-status").textContent!==message)$("news-status").textContent=message;
+    const refreshed=storyMillis(newsUpdated);
+    const updated=Number.isFinite(refreshed)?"Updated "+timeAgo(refreshed):"Update time unknown";
+    const line=updated+" · refreshes every 5 min"+(newsError?" · refresh failed":"");
+    if($("news-updated").textContent!==line)$("news-updated").textContent=line;
+    if(selectedCountry&&!n&&!timeLoading){empty.textContent=emptyCountryMessage();empty.hidden=false;}
+  } else if(newsError) {
+    $("news-status").textContent="Live news unavailable right now. Retrying…";
+  }
+  const notice=$("news-coverage");
+  const show=newsUpdated&&!timeLoading?sparse:"";
+  notice.hidden=!show;
+  // Keep the header compact; the full explanation is available in the menu.
+  notice.textContent=show?"Limited older news · see Menu":"";
+  const note=$("time-note");
+  if(note)note.textContent=timeLoading?"Loading stories…":show||
+    (timeWindow===72?"Includes older stories still in current feeds, sampled GDELT archives, and stories saved by this server. History is not permanent.":
+    "Showing stories published in the "+period+". Stories without a valid date appear in 3 days.");
   const selectedHeading=document.getElementById("header-country");
   if(selectedHeading) {
     selectedHeading.textContent=selectedCountry?flagEmoji(selectedCountry.code)+" "+selectedCountry.name:"";
@@ -962,7 +1068,7 @@ function renderCountryList() {
   const q = normalizeSearch($("country-search").value);
   const counts = new Map();
   for (const s of stories) {
-    if (s.country && (filter === "all" || s.category === filter)) counts.set(s.country, (counts.get(s.country) || 0) + 1);
+    if (s.country && matchesTime(s) && (filter === "all" || s.category === filter)) counts.set(s.country, (counts.get(s.country) || 0) + 1);
   }
   const total = [...counts.values()].reduce((x, y) => x + y, 0);
   $("country-subtitle").textContent = filter === "all" ? "Live story counts for each country" : "Live " + CAT_LABEL[filter].toLowerCase() + " story counts for each country";
@@ -1121,6 +1227,7 @@ async function init() {
     get clusters(){return [...(newsOn&&newsClusters?newsClusters.current:[]),...(layers?.visibleClusters?.()||[])];}
   };
   window.dispatchEvent(new CustomEvent("earth:ready",{detail:window.EARTH}));
+  initTimePicker();
   window.__earth.layers = layers;
   window.__earth.detail = () => detail.stats();
   window.__earth.setView = (lat,lon,dist) => {
