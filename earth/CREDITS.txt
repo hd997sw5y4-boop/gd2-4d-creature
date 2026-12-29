@@ -16,14 +16,15 @@ Live news
 - Additional public RSS feeds: Sky News, Euronews, ABC News, CBC, ABC Australia, South China Morning Post, Times of India, The Japan Times, Africanews, MercoPress, Buenos Aires Times, Los Angeles Times, Texas Tribune, SFGATE, Seattle Times, Honolulu Civil Beat, Colorado Public Radio, Chicago Sun-Times, NASA, Space.com, New Scientist.
 - Additional multilingual headlines and locations: The GDELT Project (https://www.gdeltproject.org).
 - Headlines remain the property of their publishers and link back to the original stories.
-- Locations: places named in each headline, geocoded with the GeoNames gazetteer (CC BY 4.0, https://www.geonames.org).
+- Locations: places named in each headline, geocoded with the GeoNames gazetteer (CC BY 4.0, https://www.geonames.org). Stories whose headline does not name a place stay in the ticker and are not pinned.
 
 Rendering
 - Three.js, MIT license.
 - Country outlines, state and province borders, and place names: Natural Earth (public domain, https://www.naturalearthdata.com).
 
 Detailed surface
-- Streaming imagery: NASA GIBS, Blue Marble shaded relief and bathymetry (public domain).
+- Streaming imagery: NASA GIBS, Blue Marble shaded relief and bathymetry (public domain), used through zoom 5.
+- Close-up imagery from zoom 6: EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016), CC BY 4.0.
 - Elevation: Mapzen Terrain Tiles on AWS Open Data (https://github.com/tilezen/joerd/blob/master/docs/attribution.md).
 
 Optional live layers

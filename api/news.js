@@ -7,7 +7,7 @@
 import GAZ from "./_gazetteer.json" with { type: "json" };
 import COUNTRY_CODES from "./_countries.json" with { type: "json" };
 import { makeSummary, trimSummary } from "./_summary.js";
-import { loadGdelt, loadGdeltHistory } from "./_gdelt.js";
+import { loadGdelt, loadGdeltHistory, locationNamedInTitle } from "./_gdelt.js";
 const TTL_MS = 5 * 60_000;
 
 const FEEDS = [
@@ -169,6 +169,10 @@ function locate(title) {
         const hit = lookup(sub);
         if (!hit) continue;
         const idx = title.indexOf(sub, m.index);
+        const prevRaw = title.slice(0, idx < 0 ? m.index : idx).trim().split(/\s+/).pop() || "";
+        // "Lok Sabha" is not the Libyan city of Sabha. A one-word city match inside a
+        // longer capitalized name is left unpinned unless that full name is itself a place.
+        if (n === 1 && hit.kind === "c" && hit.label.includes(",") && /^[A-Z]/.test(prevRaw) && !lookup(prevRaw + " " + sub)) continue;
         const before = title.slice(0, idx < 0 ? m.index : idx).trim().split(/\s+/);
         const prev = (before[before.length - 1] || "").toLowerCase().replace(/[^a-z]/g, "");
         let score = 0;
@@ -198,15 +202,6 @@ let cache = null;
 let cacheAt = 0;
 let pending = null;
 
-const LOCAL_FALLBACKS = {
- "Los Angeles Times":[34.05,-118.24,"Los Angeles, United States"],
- "Chicago Sun-Times":[41.85,-87.65,"Chicago, United States"],
- "The Texas Tribune":[30.27,-97.74,"Austin, United States"],
- "SFGATE":[37.77,-122.42,"San Francisco, United States"],
- "Seattle Times":[47.61,-122.33,"Seattle, United States"],
- "Honolulu Civil Beat":[21.31,-157.86,"Honolulu, United States"],
- "Colorado Public Radio":[39.74,-104.98,"Denver, United States"]
-};
 function titleKey(title) {
  return String(title||"").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
 }
@@ -270,7 +265,7 @@ async function build() {
   const gdelt=await gdeltPromise;
   const now=Date.now();
   const sources=[];
-  const seen=new Map(),links=new Map(),inverted=new Map();
+  const seen=new Map(),links=new Map();
   const located=[],unlocated=[];
 
   function add(it,source,cat,isGdelt=false) {
@@ -279,19 +274,9 @@ async function build() {
    if(it.time&&(it.time>now+3600e3||now-it.time>4*86400e3))return;
    const link=it.link.replace(/[?&]at_medium=RSS&at_campaign=rss/,"");
    const lk=linkKey(link);
-   let prev=seen.get(normal)||links.get(lk);
-   const words=[...new Set(normal.split(" ").filter(w=>w.length>2))];
-   if(!prev&&words.length>=5) {
-    const candidates=new Set();
-    for(const w of words)for(const c of inverted.get(w)||[]) {
-      candidates.add(c);
-      if(candidates.size>120)break;
-    }
-    for(const c of candidates) {
-      let common=0;for(const w of words)if(c.words.has(w))common++;
-      if(common/(words.length+c.words.size-common)>=.78){prev=c.it;break;}
-    }
-   }
+   const prev=seen.get(normal)||links.get(lk);
+   // Exact repeats stay collapsed here. Near-duplicate events are grouped later
+   // so the card can say how many outlets covered the same story.
    if(prev){if(!prev.summary&&it.summary)prev.summary=it.summary;return;}
 
    const category=isGdelt?gdeltCategory(it):refineCategory(it.title,cat);
@@ -299,13 +284,12 @@ async function build() {
       time:it.time?new Date(it.time).toISOString():null,category,
       ...(isGdelt?{gdelt:true,language:it.language||""}:{})};
    let loc=null;
-   if(it.geo)loc={hit:{...it.geo,label:it.geo.place}};
-   else {
-     loc=locate(it.title);
-     if(!loc&&it.desc) {
-       const dm=it.desc.match(/\b(?:in|at|near)\s+([A-Z][\w'.\u2019-]*(?:\s+[A-Z][\w'.\u2019-]*){0,2})/);
-       if(dm)loc=locate(dm[1]);
-     }
+   // Pin only when the headline, or a dateline at the start of the summary, names the place.
+   if(it.geo&&locationNamedInTitle(it.title,it.geo.place))loc={hit:{...it.geo,label:it.geo.place}};
+   if(!loc)loc=locate(it.title);
+   if(!loc&&it.desc) {
+     const dateline=it.desc.match(/^([A-Z][\w'.\u2019-]+(?:\s+[A-Z][\w'.\u2019-]+){0,3})\s*(?:,\s*[A-Z][\w'.\u2019-]+(?:\s+[A-Z][\w'.\u2019-]+){0,2})?\s*[—–-]/);
+     if(dateline)loc=locate(dateline[1]);
    }
    let story=base;
    if(loc) {
@@ -316,16 +300,8 @@ async function build() {
      }
      story={...base,lat:loc.hit.lat,lon:loc.hit.lon,place:loc.hit.label,...(loc.sub?{matched:loc.sub}:{}),country};
      located.push(story);
-   } else if(LOCAL_FALLBACKS[source]) {
-     const [lat,lon,place]=LOCAL_FALLBACKS[source];
-     story={...base,lat,lon,place:place+" (local coverage)",country:"US"};
-     located.push(story);
    } else unlocated.push(story);
    seen.set(normal,story);links.set(lk,story);
-   if(words.length>=5) {
-     const entry={it:story,words:new Set(words)};
-     for(const w of words){if(!inverted.has(w))inverted.set(w,[]);inverted.get(w).push(entry);}
-   }
   }
 
   results.forEach((res,i)=>{
@@ -396,9 +372,81 @@ function inWindow(s,hours,now=Date.now()) {
  return now-t<=hours*3600000;
 }
 const byTime=(a,b)=>(Date.parse(b.time)||0)-(Date.parse(a.time)||0);
+const EVENT_STOP=new Set(["the","and","for","with","from","after","says","said","over","into","about","that","this","have","has","was","were","will","news","says"]);
+function eventTokens(title) {
+ return [...new Set(titleKey(title).split(" ").filter(w=>w.length>2&&!EVENT_STOP.has(w)))];
+}
+function sameEvent(a,b) {
+ const ta=Date.parse(a.time),tb=Date.parse(b.time);
+ if(Number.isFinite(ta)&&Number.isFinite(tb)&&Math.abs(ta-tb)>36*3600000)return false;
+ const A=eventTokens(a.title),B=eventTokens(b.title);
+ if(A.length<3||B.length<3)return false;
+ const setB=new Set(B);
+ let common=0;
+ for(const w of A)if(setB.has(w))common++;
+ const jac=common/(A.length+B.length-common);
+ if(common<3||jac<0.5)return false;
+ if(a.lat==null||b.lat==null)return true;
+ const dlat=(a.lat-b.lat)*111;
+ const dlon=(a.lon-b.lon)*111*Math.cos(((a.lat+b.lat)/2)*Math.PI/180);
+ const km=Math.hypot(dlat,dlon);
+ if(km<=180)return true;
+ return !!(a.country&&a.country===b.country&&km<=500&&jac>=0.62);
+}
+function betterStory(a,b) {
+ const score=s=>(s.summary?4:0)+(s.lat!=null?2:0)+(s.gdelt?0:1);
+ const d=score(b)-score(a);
+ if(d)return d>0?b:a;
+ return (Date.parse(a.time)||0)<=(Date.parse(b.time)||0)?a:b;
+}
+function groupStories(list) {
+ const parent=list.map((_,i)=>i);
+ const find=i=>{while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i];}return i;};
+ const index=new Map();
+ list.forEach((story,i)=>{
+  for(const w of eventTokens(story.title)) {
+   if(!index.has(w))index.set(w,[]);
+   index.get(w).push(i);
+  }
+ });
+ for(let i=0;i<list.length;i++) {
+  const seen=new Set();
+  for(const w of eventTokens(list[i].title)) {
+   for(const j of index.get(w)||[]) {
+    if(j<=i||seen.has(j))continue;
+    seen.add(j);
+    if(sameEvent(list[i],list[j]))parent[find(j)]=find(i);
+   }
+  }
+ }
+ const groups=new Map();
+ list.forEach((story,i)=>{
+  const root=find(i);
+  if(!groups.has(root))groups.set(root,[]);
+  groups.get(root).push(story);
+ });
+ const out=[];
+ for(const members of groups.values()) {
+  let best=members[0];
+  for(const s of members)best=betterStory(best,s);
+  const also=[];
+  const seenSrc=new Set([best.source+"|"+best.link]);
+  for(const s of members) {
+   if(s===best)continue;
+   const key=s.source+"|"+s.link;
+   if(seenSrc.has(key))continue;
+   seenSrc.add(key);
+   also.push({title:s.title,source:s.source,link:s.link,time:s.time||null});
+   if(also.length>=6)break;
+  }
+  const sources=new Set(members.map(s=>s.source));
+  out.push(also.length?{...best,coveredBy:sources.size,also}:best);
+ }
+ return out;
+}
 function selectWindow(hours,legacy=false) {
  const now=Date.now();
- const all=[...history.values()].filter(s=>legacy||inWindow(s,hours,now));
+ const all=groupStories([...history.values()].filter(s=>legacy||inWindow(s,hours,now)));
  let chosen;
  if(hours===72) {
   // Give each day room so older stories are not crowded out by the latest news.
@@ -421,7 +469,11 @@ function selectWindow(hours,legacy=false) {
   chosen=[...balanced(geo,180),...balanced(rss,560),...balanced(unlocated,60)];
   if(chosen.length<800) {
    const used=new Set(chosen);
-   chosen.push(...[...located,...unlocated].filter(s=>!used.has(s)).slice(0,800-chosen.length));
+   const rest=[...located,...unlocated].filter(s=>!used.has(s));
+   // Keep the ticker supplied, without letting unpinned stories crowd out the map.
+   chosen.push(...rest.filter(s=>s.lat!=null).slice(0,800-chosen.length));
+   const unlocatedRoom=Math.max(0,80-chosen.filter(s=>s.lat==null).length);
+   chosen.push(...rest.filter(s=>s.lat==null).slice(0,Math.min(unlocatedRoom,800-chosen.length)));
   }
  }
  chosen.sort(byTime);
@@ -446,13 +498,14 @@ function selectWindow(hours,legacy=false) {
 function locateHistory(items) {
  const stories=[],unlocated=[];
  for(const it of items) {
-  if(!it.geo||!Number.isFinite(it.time))continue;
-  const parts=it.geo.place.split(",");
+  if(!Number.isFinite(it.time))continue;
   const story={title:it.title,link:it.link,source:it.source,time:new Date(it.time).toISOString(),
-   category:gdeltCategory(it),gdelt:true,language:it.language||"",
-   lat:it.geo.lat,lon:it.geo.lon,place:it.geo.place,
-   country:countryOf(it.geo.place)||countryOf(parts[parts.length-1].trim())};
-  stories.push(story);
+   category:gdeltCategory(it),gdelt:true,language:it.language||""};
+  if(it.geo&&locationNamedInTitle(it.title,it.geo.place)) {
+   const parts=it.geo.place.split(",");
+   stories.push({...story,lat:it.geo.lat,lon:it.geo.lon,place:it.geo.place,
+    country:countryOf(it.geo.place)||countryOf(parts[parts.length-1].trim())});
+  } else unlocated.push(story);
  }
  return {stories,unlocated};
 }
