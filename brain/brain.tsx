@@ -1261,7 +1261,7 @@ function rgbaStr(r: number, g: number, b: number, a: number): string {
   return "rgba(" + r + ", " + g + ", " + b + ", " + a.toFixed(3) + ")";
 }
 
-const MIN_BRAIN_ZOOM = 0.55;
+const MIN_BRAIN_ZOOM = 0.055; // 10 times farther out than before
 const MAX_BRAIN_ZOOM = 32;
 function clampBrainZoom(z: number): number {
   return Math.max(MIN_BRAIN_ZOOM, Math.min(MAX_BRAIN_ZOOM, z));
@@ -1459,10 +1459,12 @@ export default function InteractiveBrainCanvas() {
       e.preventDefault();
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
       const delta = Math.max(-400, Math.min(400, e.deltaY * unit));
-      const speed = e.ctrlKey ? 0.01 : 0.0016;
-      cameraRef.current.targetZoom = clampBrainZoom(
-        cameraRef.current.targetZoom * Math.exp(-delta * speed)
-      );
+      const far = cameraRef.current.targetZoom < 0.55 || (delta > 0 && cameraRef.current.targetZoom <= 0.55);
+      const speed = (e.ctrlKey ? 0.01 : 0.0016) * (far ? 1.8 : 1);
+      const current = cameraRef.current.targetZoom;
+      let next = current * Math.exp(-delta * speed);
+      if (far && delta < 0 && next > 0.55) next = 0.55;
+      cameraRef.current.targetZoom = clampBrainZoom(next);
     };
     const block = (e: Event) => {
       if (e.cancelable) e.preventDefault();
@@ -1526,8 +1528,8 @@ export default function InteractiveBrainCanvas() {
       const cx = width * 0.5;
       const cy = height * 0.455;
       const minDim = Math.min(width, height * 0.85);
-      const fov = minDim * 1.52 * Math.min(cam.zoom, 1.04);
-      const camDist = cam.zoom > 1.04 ? (4.25 * 1.04) / cam.zoom : 4.25;
+      const fov = minDim * 1.52 * Math.min(Math.max(cam.zoom, 0.55), 1.04);
+      const camDist = cam.zoom > 1.04 ? (4.25 * 1.04) / cam.zoom : cam.zoom < 0.55 ? (4.25 * 0.55) / cam.zoom : 4.25;
 
       // Compute staggered Cause -> Result -> Regulator breathing glow
       const activeP = pulseRef.current.trigger;
@@ -1712,7 +1714,11 @@ export default function InteractiveBrainCanvas() {
         const d = Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
         if (!pinchRef.current) beginPinch();
         const pinch = pinchRef.current!;
-        const raw = pinch.zoom * (d / pinch.dist);
+        const ratio = d / pinch.dist;
+        let raw = pinch.zoom * ratio;
+        if (ratio < 1 && raw < 0.55) {
+          raw = pinch.zoom >= 0.55 ? 0.55 * Math.pow(raw / 0.55, 2) : pinch.zoom * ratio * ratio;
+        }
         cameraRef.current.targetZoom = clampBrainZoom(raw);
         // Rebase at the limits so reversing the pinch immediately reverses the zoom.
         if (raw !== cameraRef.current.targetZoom) beginPinch();

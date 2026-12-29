@@ -67,3 +67,23 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: #03040a; col
   .ticker { width: calc(100vw - 24px); }
   .hint { display: none; }
 }
+
+.view-actions {
+  position: fixed; z-index: 11;
+  top: calc(var(--site-tabs-height) + 12px);
+  right: max(14px, env(safe-area-inset-right));
+  display: flex; flex-direction: column; gap: 6px;
+}
+.view-actions button {
+  min-height: 34px; padding: 0 12px; border-radius: 10px;
+  border: 1px solid rgba(150,190,255,.22);
+  background: rgba(10,14,30,.68); color: #dce7ff;
+  font: 600 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+  cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.view-actions button:hover { background: rgba(40,55,95,.8); }
+.view-actions button:focus-visible { outline: 2px solid #5ef2e6; outline-offset: 2px; }
+@media (max-width: 720px) {
+  .view-actions { top: calc(var(--site-tabs-height) + 10px); right: max(12px, env(safe-area-inset-right)); }
+}

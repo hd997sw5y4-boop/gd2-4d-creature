@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { enableFarZoom } from "/js/far-zoom.js";
 import { GardenFeed } from "./feed.js";
 import { GardenAudio, setupExplainer } from "./experience.js";
 
@@ -66,12 +67,14 @@ function resetView() {
   controls.update();
 }
 resetView();
+const farZoom = enableFarZoom({ THREE, camera, controls, defaultDistance: 26, previousMax: 46, far: 240 });
 
 const uTime = { value: 0 };
 const fogColor = col("#071823");
 const fogGLSL = `
 vec3 applyFog(vec3 c, vec3 w) {
-  float d = length(cameraPosition - w);
+  float extra = max(length(cameraPosition - vec3(0.0, 1.35, 0.0)) - 30.0, 0.0);
+  float d = max(length(cameraPosition - w) - extra, 0.0);
   float f = 1.0 - exp(-pow(max(d - 12.0, 0.0) * .035, 1.35));
   return mix(c, vec3(.004, .019, .027), clamp(f, 0.0, .92));
 }`;
@@ -114,6 +117,7 @@ sky.renderOrder = -10;
 sky.frustumCulled = false;
 scene.add(sky);
 
+const distantHills=[];
 // Distant rolling hills, softened by mist.
 for (let layer=0; layer<3; layer++) {
   const positions=[], indices=[];
@@ -135,7 +139,7 @@ for (let layer=0; layer<3; layer++) {
     vertexShader:`varying vec3 vW;void main(){vW=(modelMatrix*vec4(position,1.)).xyz;gl_Position=projectionMatrix*viewMatrix*vec4(vW,1.);}`,
     fragmentShader:`uniform vec3 uColor;varying vec3 vW;void main(){vec3 c=mix(vec3(.006,.028,.035),uColor,smoothstep(-1.,4.,vW.y));gl_FragColor=vec4(c,1.);}`
   });
-  scene.add(new THREE.Mesh(g,m));
+  { const hill=new THREE.Mesh(g,m); scene.add(hill); distantHills.push(hill); }
 }
 
 const water=new THREE.Mesh(new THREE.CircleGeometry(95,96),new THREE.ShaderMaterial({
@@ -1076,7 +1080,7 @@ $("pause").addEventListener("click",()=>{
  $("pause").setAttribute("aria-pressed",String(paused));
 });
 let lastInteraction=-10;
-$("reset").addEventListener("click",()=>{resetView();lastInteraction=simTime;});
+$("reset").addEventListener("click",()=>{farZoom.clearInertia();resetView();farZoom.update();lastInteraction=simTime;});
 
 // ---------- Tap / click to plant ----------
 const raycaster=new THREE.Raycaster();
@@ -1186,6 +1190,10 @@ function frame(now){
    }
  }
  controls.update();
+ const viewDistance=farZoom.update();
+ // distant LOD: retain the main garden while reducing the finest grass
+ grass.count=viewDistance>180?Math.floor(grassCount*.35):viewDistance>90?Math.floor(grassCount*.65):grassCount;
+  distantHills.forEach(h=>h.visible=viewDistance<100);
  render();
  if(now-hudAt>180){flushHUD();hudAt=now;}
  if(raw>0&&raw<.5){

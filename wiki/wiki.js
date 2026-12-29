@@ -10,8 +10,8 @@ import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 // ---------------------------------------------------------------------------
 
 const MAX_BRANCH = 2600;   // branch slots (ring buffer)
-const RINGS = 10;           // samples along each branch curve
-const RAD = 8;             // radial segments of each tube
+const RINGS = 8;           // samples along each branch curve
+const RAD = 7;             // radial segments of each tube
 const MAX_BLOOM = 700;     // glow sprites (tips, buds, flowers)
 const MAX_PARTICLES = 900;
 
@@ -27,7 +27,7 @@ stage.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x03040a);
-scene.fog = new THREE.FogExp2(0x03040a, 0.028);
+scene.fog = new THREE.FogExp2(0x03040a, 0.018);
 
 const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 400);
 
@@ -72,7 +72,27 @@ branchGeo.setAttribute("aPar", new THREE.BufferAttribute(bPar, 4).setUsage(THREE
 branchGeo.setIndex(new THREE.BufferAttribute(bIdx, 1));
 branchGeo.setDrawRange(0, 0);
 
-const branchUniforms = { uTime: { value: 0 }, uFocusY: { value: 0 } };
+// Permanent roots, trunk and primary limbs live outside the recycled branch buffer.
+const MAX_SPINE = 480;
+const spineGeo = new THREE.BufferGeometry();
+const spinePos = new Float32Array(MAX_SPINE * vpb * 3);
+const spineNrm = new Float32Array(MAX_SPINE * vpb * 3);
+const spineCol = new Float32Array(MAX_SPINE * vpb * 3);
+const spinePar = new Float32Array(MAX_SPINE * vpb * 4);
+for (let i = 0; i < MAX_SPINE * vpb; i++) spinePar[i * 4 + 1] = -1e6;
+const spineIdx = new Uint32Array(MAX_SPINE * ipb);
+for (let b = 0; b < MAX_SPINE; b++) {
+  for (let k = 0; k < ipb; k++) spineIdx[b * ipb + k] = bIdx[k] + b * vpb;
+}
+spineGeo.setAttribute("position", new THREE.BufferAttribute(spinePos, 3).setUsage(THREE.DynamicDrawUsage));
+spineGeo.setAttribute("normal", new THREE.BufferAttribute(spineNrm, 3).setUsage(THREE.DynamicDrawUsage));
+spineGeo.setAttribute("color", new THREE.BufferAttribute(spineCol, 3).setUsage(THREE.DynamicDrawUsage));
+spineGeo.setAttribute("aPar", new THREE.BufferAttribute(spinePar, 4).setUsage(THREE.DynamicDrawUsage));
+spineGeo.setIndex(new THREE.BufferAttribute(spineIdx, 1));
+spineGeo.setDrawRange(0, 0);
+let spineCount = 1;
+
+const branchUniforms = { uTime: { value: 0 }, uFocusY: { value: 0 }, uFar: { value: 0 } };
 const branchMat = new THREE.ShaderMaterial({
   uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, branchUniforms]),
   fog: true, vertexColors: true,
@@ -104,6 +124,7 @@ const branchMat = new THREE.ShaderMaterial({
   fragmentShader: /* glsl */`
     uniform float uTime;
     uniform float uFocusY;
+    uniform float uFar;
     varying vec3 vN; varying vec3 vV; varying vec3 vC; varying float vA; varying float vK; varying float vG; varying float vY;
     #include <fog_pars_fragment>
     void main() {
@@ -125,7 +146,7 @@ const branchMat = new THREE.ShaderMaterial({
       if (vK > 2.5) col = mix(col, vec3(1.0, 0.18, 0.16) * (0.5 + rim), 0.75); // reverts: red
       // old growth far below fades into the dark
       float depth = uFocusY - vY;
-      col *= 1.0 - 0.55 * smoothstep(6.0, 26.0, depth);
+      col *= 1.0 - 0.55 * (1.0 - uFar) * smoothstep(6.0, 26.0, depth);
       gl_FragColor = vec4(col, 1.0);
       #include <fog_fragment>
       #include <tonemapping_fragment>
@@ -136,21 +157,63 @@ const branchMat = new THREE.ShaderMaterial({
 const branchMesh = new THREE.Mesh(branchGeo, branchMat);
 branchMesh.frustumCulled = false;
 scene.add(branchMesh);
+const spineMesh = new THREE.Mesh(spineGeo, branchMat);
+spineMesh.frustumCulled = false;
+scene.add(spineMesh);
+function makeFarIndex(count) {
+  const ts = [];
+  for (let r = 0; r < RINGS; r += 2) ts.push(r);
+  if (ts[ts.length - 1] !== RINGS) ts.push(RINGS);
+  const ss = [];
+  for (let k = 0; k < RAD; k += 2) ss.push(k);
+  if (ss[ss.length - 1] > RAD - 1) ss.pop();
+  if (RAD - ss[ss.length - 1] === 1) { /* last strip still closes on RAD */ }
+  ss.push(RAD);
+  const per = (ts.length - 1) * (ss.length - 1) * 6;
+  const idx = new Uint32Array(count * per);
+  let n = 0;
+  for (let b = 0; b < count; b++) {
+    const vo = b * vpb;
+    for (let r = 0; r < ts.length - 1; r++) for (let k = 0; k < ss.length - 1; k++) {
+      const a = vo + ts[r] * (RAD + 1) + ss[k];
+      const a2 = vo + ts[r] * (RAD + 1) + ss[k + 1];
+      const c = vo + ts[r + 1] * (RAD + 1) + ss[k];
+      const c2 = vo + ts[r + 1] * (RAD + 1) + ss[k + 1];
+      idx[n++] = a; idx[n++] = c; idx[n++] = a2;
+      idx[n++] = a2; idx[n++] = c; idx[n++] = c2;
+    }
+  }
+  return { attr: new THREE.BufferAttribute(idx, 1), per };
+}
+const nearIndex = branchGeo.index;
+const nearSpineIndex = spineGeo.index;
+const farIndex = makeFarIndex(MAX_BRANCH);
+const farSpineIndex = makeFarIndex(MAX_SPINE);
+let farLOD = false;
+function setFarLOD(enabled) {
+  if (enabled === farLOD) return;
+  farLOD = enabled;
+  branchGeo.setIndex(enabled ? farIndex.attr : nearIndex);
+  spineGeo.setIndex(enabled ? farSpineIndex.attr : nearSpineIndex);
+  branchGeo.setDrawRange(0, written * (enabled ? farIndex.per : ipb));
+  spineGeo.setDrawRange(0, spineCount * (enabled ? farSpineIndex.per : ipb));
+}
 
 // ---- glow sprites (growing tips, buds, new-page blooms) ----------------------
 const sPos = new Float32Array(MAX_BLOOM * 3);
 const sCol = new Float32Array(MAX_BLOOM * 3);
 const sPar = new Float32Array(MAX_BLOOM * 4); // birth, size, kind, life
+for (let i = 0; i < MAX_BLOOM; i++) sPar[i * 4] = -1e6;
 const sprGeo = new THREE.BufferGeometry();
 sprGeo.setAttribute("position", new THREE.BufferAttribute(sPos, 3).setUsage(THREE.DynamicDrawUsage));
 sprGeo.setAttribute("aCol", new THREE.BufferAttribute(sCol, 3).setUsage(THREE.DynamicDrawUsage));
 sprGeo.setAttribute("aPar", new THREE.BufferAttribute(sPar, 4).setUsage(THREE.DynamicDrawUsage));
 const sprMat = new THREE.ShaderMaterial({
-  uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uTime: { value: 0 }, uScale: { value: 600 } }]),
+  uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uTime: { value: 0 }, uScale: { value: 600 }, uFocusY: { value: 0 }, uFar: { value: 0 } }]),
   fog: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
   vertexShader: /* glsl */`
     attribute vec3 aCol; attribute vec4 aPar;
-    uniform float uTime; uniform float uScale;
+    uniform float uTime; uniform float uScale; uniform float uFocusY; uniform float uFar;
     varying vec3 vC; varying float vI; varying float vK;
     #include <fog_pars_vertex>
     void main() {
@@ -164,7 +227,7 @@ const sprMat = new THREE.ShaderMaterial({
           i = t < 1.0 ? 1.0 : max(0.0, 1.0 - (t - 1.0) / 1.6);
           size *= 0.8 + 0.4 * sin(min(t, 1.0) * 3.14159);
         } else if (aPar.z < 1.5) {     // bud at a resting tip: gentle breathing
-          i = smoothstep(0.0, 0.8, age) * (0.55 + 0.25 * sin(uTime * 1.7 + aPar.x * 3.0));
+          i = smoothstep(0.0, 0.8, age) * (0.30 + 0.12 * sin(uTime * 1.7 + aPar.x * 3.0)) * (1.0 - (1.0 - uFar) * smoothstep(5.0, 9.0, uFocusY - position.y));
         } else {                        // new page bloom: swells and slowly fades
           float t = age / life;
           i = t < 1.0 ? smoothstep(0.0, 0.25, t) * (1.0 - 0.75 * t) : 0.0;
@@ -202,10 +265,7 @@ const sprMat = new THREE.ShaderMaterial({
     }`,
 });
 const sprites = new THREE.Points(sprGeo, sprMat);
-const trunkCap = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14), new THREE.MeshBasicMaterial({ color: new THREE.Color(0.75, 0.95, 1.0) }));
-trunkCap.visible = false;
-trunkCap.userData.off = true;
-scene.add(trunkCap);
+
 sprites.frustumCulled = false;
 scene.add(sprites);
 
@@ -266,7 +326,7 @@ scene.add(particles);
 // ---- postprocessing ---------------------------------------------------------------
 const composer = new EffectComposer(renderer);
 composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.85, 0.55, 0.22);
+const bloom = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.65, 0.5, 0.32);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
@@ -275,8 +335,10 @@ composer.addPass(new OutputPass());
 // ---------------------------------------------------------------------------
 const tips = [];        // active growing tips
 const branches = [];    // metadata per slot (for tips referencing parents)
-let slot = 0;
+let slot = 1;
 let sprSlot = 0;
+let foliageSlot = 350;
+const TRANSIENT_SPRITES = 350;
 let topY = 0;
 const clock = new THREE.Clock();
 let simTime = 0;
@@ -293,36 +355,76 @@ function wikiColor(wiki, out) {
 }
 
 function addSprite(p, color, size, kind, life, birth) {
-  const i = sprSlot; sprSlot = (sprSlot + 1) % MAX_BLOOM;
-  sPos[i * 3] = p.x; sPos[i * 3 + 1] = p.y; sPos[i * 3 + 2] = p.z;
+  const i = sprSlot; sprSlot = (sprSlot + 1) % TRANSIENT_SPRITES;
+  setSprite(i, p, color, size, kind, life, birth);
+}
+function addFoliage(p, color, size, birth) {
+  const i = foliageSlot;
+  foliageSlot = foliageSlot + 1 >= MAX_BLOOM ? TRANSIENT_SPRITES : foliageSlot + 1;
+  setSprite(i, p, color, size, 1, 1, birth);
+}
+function setSprite(i, p, color, size, kind, life, birth) {  sPos[i * 3] = p.x; sPos[i * 3 + 1] = p.y; sPos[i * 3 + 2] = p.z;
   sCol[i * 3] = color.r; sCol[i * 3 + 1] = color.g; sCol[i * 3 + 2] = color.b;
   sPar[i * 4] = birth; sPar[i * 4 + 1] = size; sPar[i * 4 + 2] = kind; sPar[i * 4 + 3] = life;
-  sprGeo.attributes.position.needsUpdate = true;
-  sprGeo.attributes.aCol.needsUpdate = true;
-  sprGeo.attributes.aPar.needsUpdate = true;
+  for (const name of ["position", "aCol", "aPar"]) {
+    const attr = sprGeo.attributes[name];
+    attr.addUpdateRange(i * attr.itemSize, attr.itemSize);
+    attr.needsUpdate = true;
+  }
 }
 
+const curveT = (a, b, c, d, t, o) => {
+  const u = 1 - t;
+  o.set(0, 0, 0)
+    .addScaledVector(a, -3 * u * u)
+    .addScaledVector(b, 3 * u * u - 6 * u * t)
+    .addScaledVector(c, 6 * u * t - 3 * t * t)
+    .addScaledVector(d, 3 * t * t);
+  if (o.lengthSq() < 1e-12) o.set(0, 1, 0);
+  return o.normalize();
+};
 const bez = (a, b, c, t, o) => { const u = 1 - t; o.set(u * u * a.x + 2 * u * t * b.x + t * t * c.x, u * u * a.y + 2 * u * t * b.y + t * t * c.y, u * u * a.z + 2 * u * t * b.z + t * t * c.z); return o; };
 const bezT = (a, b, c, t, o) => { const u = 1 - t; o.set(2 * u * (b.x - a.x) + 2 * t * (c.x - b.x), 2 * u * (b.y - a.y) + 2 * t * (c.y - b.y), 2 * u * (b.z - a.z) + 2 * t * (c.z - b.z)); return o.normalize(); };
 
 const _p = new THREE.Vector3(), _t = new THREE.Vector3(), _n = new THREE.Vector3(), _b = new THREE.Vector3(), _ref = new THREE.Vector3();
 
 // Writes one tapered tube along a quadratic curve into a ring slot.
-function writeBranch(P0in, P1, P2, r0, r1, color, birth, dur, kind) {
-  const back = P0in.clone().sub(P1);
-  if (back.lengthSq() > 1e-8) back.normalize().multiplyScalar(Math.min(0.12, r0 * 0.9));
-  const P0 = P0in.clone().add(back);
-  const b = slot; slot = (slot + 1) % MAX_BRANCH;
+function writeBranch(P0in, P1, P2, r0, r1, color, birth, dur, kind, fixedSlot = -1, C1 = null, C2 = null, permanent = false) {
+  const cubicCurve = C1 !== null && C2 !== null;
+  let P0 = P0in.clone();
+  let A, B, D;
+  if (cubicCurve) { A = C1.clone(); B = C2.clone(); D = P2; }
+  else {
+    A = P0.clone().lerp(P1, 2 / 3);
+    B = P2.clone().lerp(P1, 2 / 3);
+    D = P2;
+  }
+  let b;
+  if (permanent) {
+    if (fixedSlot === 0) b = 0;
+    else if (spineCount < MAX_SPINE) b = spineCount++;
+    else permanent = false;
+  }
+  if (!permanent) {
+    b = slot;
+    slot = slot + 1 >= MAX_BRANCH ? 1 : slot + 1;
+    written = Math.min(MAX_BRANCH, written + 1);
+  }
+  const geo = permanent ? spineGeo : branchGeo;
+  const bPos = geo.attributes.position.array;
+  const bNrm = geo.attributes.normal.array;
+  const bCol = geo.attributes.color.array;
+  const bPar = geo.attributes.aPar.array;
   const vo = b * vpb;
   // initial frame
-  bezT(P0, P1, P2, 0, _t);
+  curveT(P0, A, B, D, 0, _t);
   _ref.set(0, 1, 0); if (Math.abs(_t.y) > 0.9) _ref.set(1, 0, 0);
   _n.crossVectors(_t, _ref).normalize();
   const prevT = new THREE.Vector3().copy(_t);
   for (let r = 0; r <= RINGS; r++) {
     const t = r / RINGS;
-    bez(P0, P1, P2, t, _p);
-    bezT(P0, P1, P2, t, _t);
+    cubic(P0, A, B, D, t, _p);
+    curveT(P0, A, B, D, t, _t);
     // parallel transport
     const axis = new THREE.Vector3().crossVectors(prevT, _t);
     const s = axis.length();
@@ -342,155 +444,274 @@ function writeBranch(P0in, P1, P2, r0, r1, color, birth, dur, kind) {
       bPar[vi * 4] = t; bPar[vi * 4 + 1] = birth; bPar[vi * 4 + 2] = dur; bPar[vi * 4 + 3] = kind;
     }
   }
-  for (const name of ["position", "normal", "color", "aPar"]) branchGeo.attributes[name].needsUpdate = true;
-  written = Math.min(MAX_BRANCH, written + 1);
-  branchGeo.setDrawRange(0, written * ipb);
+  for (const name of ["position", "normal", "color", "aPar"]) {
+    const attr = geo.attributes[name];
+    attr.addUpdateRange(vo * attr.itemSize, vpb * attr.itemSize);
+    attr.needsUpdate = true;
+  }
+  if (permanent) spineGeo.setDrawRange(0, spineCount * (farLOD ? farSpineIndex.per : ipb));
+  else branchGeo.setDrawRange(0, written * (farLOD ? farIndex.per : ipb));
   return b;
 }
-let written = 0;
+let written = 1;
+const UP = new THREE.Vector3(0, 1, 0);
 let trunkTop = new THREE.Vector3(0, 0.2, 0);
 let trunkAz = 0.4;
 let sinceSide = 0;
-const trunkCol = new THREE.Color().setHSL(0.55, 0.4, 0.52);
+let trunkSegments = 0;
+const TRUNK_EVERY = 50;
+const trunkCol = new THREE.Color().setHSL(0.53, 0.38, 0.50);
+const LIMBS = 9;
+const limbGrowth = new Array(LIMBS).fill(0);
+const MAX_TIPS = 120;
+const anchors = [];
+let anchorSlot = 0;
 
-// Seed: a short trunk with a few starter limbs.
+function cubic(a, b, c, d, t, o) {
+  const u = 1 - t;
+  return o.set(0, 0, 0).addScaledVector(a, u * u * u).addScaledVector(b, 3 * u * u * t)
+    .addScaledVector(c, 3 * u * t * t).addScaledVector(d, t * t * t);
+}
+function tube(s, a, b, e, r0, r1, col, birth, dur, kind, permanent = false, apex = false) {
+  return writeBranch(s, a, e, r0, r1, col, birth, dur, kind, apex ? 0 : -1, a, b, permanent);
+}
+function crownCenter() { return new THREE.Vector3(0, trunkTop.y + 1.65, 0); }
+function crownPoint(u, scale = 1) {
+  const c = crownCenter();
+  return new THREE.Vector3(c.x + u.x * 3.35 * scale, c.y + u.y * 2.9 * scale, c.z + u.z * 3.35 * scale);
+}
+function sphereDir(y, a) {
+  const h = Math.sqrt(Math.max(0, 1 - y * y));
+  return new THREE.Vector3(Math.cos(a) * h, y, Math.sin(a) * h);
+}
+
+function writeApex(birth) {
+  const s = trunkTop.clone();
+  const e = s.clone().add(new THREE.Vector3(0.10 * Math.sin(trunkSegments + 1), 1.05, 0.06));
+  tube(s, s.clone().lerp(e, .33), s.clone().lerp(e, .72), e, .15, .003, trunkCol, birth, 1.2, 0, true, true);
+}
+
+function curvedBranch(start, startDir, end, endDir, droop = .25, curl = 0) {
+  const len = start.distanceTo(end);
+  const chord = end.clone().sub(start).normalize();
+  const side = new THREE.Vector3(-chord.z, 0, chord.x);
+  if (side.lengthSq() < .01) side.set(1, 0, 0);
+  side.normalize();
+  const aDir = startDir.clone().lerp(chord, .45).normalize();
+  const bDir = endDir.clone().lerp(chord, .25);
+  bDir.y += .16;
+  bDir.normalize();
+  const c1 = start.clone().addScaledVector(aDir, len * .40).addScaledVector(side, curl * len);
+  const c2 = end.clone().addScaledVector(bDir, -len * .40).addScaledVector(side, curl * len);
+  c1.y -= droop * len;
+  c2.y -= droop * len * .85;
+  return { c1, c2, tangent: end.clone().sub(c2).normalize() };
+}
+
 function seedTree() {
-  const trunkCol = new THREE.Color().setHSL(0.55, 0.35, 0.5);
-  const P0 = new THREE.Vector3(0, -3.2, 0), P2 = new THREE.Vector3(0.1, 0.2, 0), P1 = new THREE.Vector3(-0.15, -1.5, 0.1);
-  writeBranch(P0, P1, P2, 0.34, 0.24, trunkCol, -3, 1.5, 0);
-  trunkTop = P2.clone();
-  for (let i = 0; i < 4; i++) {
-    const a = i * 2.399963 + 0.4;
-    const dir = new THREE.Vector3(Math.cos(a) * 0.8, 0.6, Math.sin(a) * 0.8).normalize();
-    const base = new THREE.Vector3(0, -2.2 + i * 0.6, 0);
-    const end = base.clone().addScaledVector(dir, 1.1);
-    const ctrl = base.clone().addScaledVector(dir, 0.5).add(new THREE.Vector3(0, -0.1, 0));
-    const col = new THREE.Color().setHSL(0.5 + i * 0.07, 0.6, 0.55);
-    writeBranch(base, ctrl, end, 0.15, 0.1, col, -2 + i * 0.25, 1.4, 0);
-    tips.push({ pos: end, dir, radius: 0.1, depth: 1, children: 0, born: -1, hueWiki: null, bud: true, limb: i, gen: 3, az: a, ord: 1 });
+  const P0 = new THREE.Vector3(0, -2.85, 0);
+  const P3 = new THREE.Vector3(.1, .05, 0);
+  const P1 = new THREE.Vector3(-.3, -1.85, .1);
+  const P2 = new THREE.Vector3(.22, -.8, -.1);
+  trunkTop.copy(P3);
+  writeApex(-3);
+  tube(P0, P1, P2, P3, .39, .15, trunkCol, -3, 1.5, 0, true);
+
+  for (let i = 0; i < 5; i++) {
+    const a = i / 5 * Math.PI * 2 + .2;
+    const s = new THREE.Vector3(-.02, -2.25, .02);
+    const e = new THREE.Vector3(Math.cos(a) * 1.05, -3.05, Math.sin(a) * 1.05);
+    tube(s, new THREE.Vector3(Math.cos(a) * .12, -2.8, Math.sin(a) * .12),
+      new THREE.Vector3(Math.cos(a) * .5, -3.02, Math.sin(a) * .5), e, .16, .012, trunkCol, -3, 1.2, 0, true);
+  }
+
+  for (let i = 0; i < LIMBS; i++) {
+    const f = (i + .5) / LIMBS;
+    const a = i * 2.399963 + .4;
+    const u = sphereDir(-.55 + 1.53 * f, a);
+    const base = f < .78
+      ? cubic(P0, P1, P2, P3, .70 + f * .38, new THREE.Vector3())
+      : P3.clone().add(new THREE.Vector3(0, (f - .78) * 1.5, 0));
+    const target = crownPoint(u, .48);
+    const dir = target.clone().sub(base).normalize();
+    const initial = new THREE.Vector3(dir.x * .65, Math.max(.25, dir.y) + .35, dir.z * .65).normalize();
+    const cv = curvedBranch(base, initial, target, dir, .22, 0);
+    const col = trunkCol.clone().lerp(new THREE.Color().setHSL(.49 + i * .055, .65, .57), .45);
+    const r0 = .19 - f * .055;
+    tube(base, cv.c1, cv.c2, target, r0, r0 * .65, col, -2 + i * .1, 1.4, 0, true);
+    const tip = { pos: target, dir: cv.tangent, u, radius: r0 * .65, depth: 1, children: 0, born: -1,
+      hueWiki: null, limb: i, gen: 0, progress: .48, col, spread: .55 };
+    tips.push(tip);
+    saveAnchor(tip);
+    topY = Math.max(topY, target.y);
   }
 }
 
-const MAX_TIPS = 46;
-const UP = new THREE.Vector3(0, 1, 0);
+function saveAnchor(t) {
+  const a = { ...t, pos: t.pos.clone(), dir: t.dir.clone(), u: t.u.clone() };
+  if (anchors.length < 180) anchors.push(a);
+  else { anchors[anchorSlot] = a; anchorSlot = (anchorSlot + 1) % 180; }
+}
 
 function pickTip(wiki) {
   if (!tips.length) return null;
-  // fresh buds near the crown sprout first, so every trunk limb actually grows
-  const buds = tips.filter((t) => t.children === 0 && t.pos.y > topY - 7);
-  if (buds.length && Math.random() < 0.55) return buds[(Math.random() * buds.length) | 0];
-  const grown = tips.filter((t) => t.children > 0 && t.pos.y > topY - 9);
-  const pool = grown.length ? grown : tips;
+  const active = new Set(tips.map(t => t.limb));
+  let li = -1, bestLimb = Infinity;
+  for (let k = 0; k < LIMBS; k++) {
+    if (!active.has(k)) continue;
+    const score = limbGrowth[k] + Math.random() * 3.5;
+    if (score < bestLimb) { bestLimb = score; li = k; }
+  }
+  const pool = tips.filter(t => t.limb === li);
   let best = null, bs = -Infinity;
-  for (let i = 0; i < 4; i++) {
-    const t = pool[(Math.random() * pool.length) | 0];
-    const s = t.pos.y + Math.random() * 3 - t.children * 0.25 + (t.hueWiki === wiki ? 0.8 : 0);
-    if (s > bs) { bs = s; best = t; }
+  for (const t of pool) {
+    const score = Math.random() * 1.5 - t.progress * .8 + (t.hueWiki === wiki ? .2 : 0)
+      - Math.max(0, trunkTop.y - 2.0 - t.pos.y) * .2;
+    if (score > bs) { bs = score; best = t; }
   }
   return best;
+}
+
+function perturb(u, amount) {
+  let t1 = new THREE.Vector3().crossVectors(u, UP);
+  if (t1.lengthSq() < .01) t1.set(1, 0, 0);
+  t1.normalize();
+  const t2 = new THREE.Vector3().crossVectors(u, t1).normalize();
+  const a = Math.random() * Math.PI * 2;
+  return u.clone().addScaledVector(t1, Math.cos(a) * amount).addScaledVector(t2, Math.sin(a) * amount).normalize();
 }
 
 function growTrunk(ev) {
   const now = simTime;
   const start = trunkTop.clone();
-  const sway = new THREE.Vector3(Math.cos(trunkAz * 0.5) * 0.12, 0, Math.sin(trunkAz * 0.5) * 0.12);
-  const end = new THREE.Vector3(start.x * 0.9 + sway.x * 0.3, start.y + 0.62, start.z * 0.9 + sway.z * 0.3);
-  const ctrl = start.clone().lerp(end, 0.5).add(sway);
-  const h = Math.max(0, start.y);
-  const rad = Math.max(0.13, 0.24 - h * 0.004);
-  writeBranch(start, ctrl, end, rad, rad * 0.97, trunkCol, now, 1.1, 0);
-  trunkTop = end;
-  trunkCap.visible = !trunkCap.userData.off;
-  trunkCap.position.copy(end);
-  trunkCap.scale.setScalar(rad * 0.97);
-  topY = Math.max(topY, end.y);
-  // a side limb sprouts from the trunk, spiralling around it by the golden angle
+  trunkSegments++;
+  const end = new THREE.Vector3(Math.sin(trunkSegments * .9) * .12 + .02, start.y + .5, Math.sin(trunkSegments * .7) * .08);
+  tube(start, start.clone().lerp(end, .33), start.clone().lerp(end, .67), end, .15, .15, trunkCol, now, 1.4, 0, true);
+  trunkTop.copy(end);
+  writeApex(now);
   trunkAz += 2.399963;
-  const out = new THREE.Vector3(Math.cos(trunkAz), 0, Math.sin(trunkAz));
-  const base = start.clone().lerp(end, 0.3 + Math.random() * 0.5);
-  const dir = out.clone().multiplyScalar(0.82).add(new THREE.Vector3(0, 0.58, 0)).normalize();
-  const bend = new THREE.Vector3((Math.random() - 0.5) * 0.2, 0.1, (Math.random() - 0.5) * 0.2);
-  tips.push({ pos: base, dir, radius: rad * 0.62, depth: 2, children: 0, born: now, hueWiki: ev.wiki, limb: 0, gen: 3, az: trunkAz, ord: 1, pending: { ctrl: base.clone().addScaledVector(dir, 0.4).add(bend) } });
+  const li = trunkSegments % LIMBS;
+  const u = sphereDir(.35 + Math.random() * .5, trunkAz);
+  tips.push({ pos: end.clone(), dir: u.clone(), u, radius: .12, depth: 1, children: 0, born: now,
+    hueWiki: ev.wiki, limb: li, gen: 0, progress: .15, col: trunkCol.clone(), spread: .55 });
+  for (let i = tips.length - 1; i >= 0; i--) {
+    if (tips[i].pos.y < trunkTop.y - 2.8 && tips.length > LIMBS) tips.splice(i, 1);
+  }
+  topY = Math.max(topY, end.y);
+}
+
+function renewTip(tip) {
+  // choose an inner attachment on the same limb and send out another fork
+  let choices = [];
+  for (const a of anchors) {
+    if (a.limb === tip.limb && a.progress < .78 && a.pos.y > trunkTop.y - 2.2) choices.push(a);
+  }
+  if (!choices.length) {
+    for (const a of anchors) if (a.limb === tip.limb) choices.push(a);
+  }
+  if (!choices.length) return;
+  const a = choices[(Math.random() * choices.length) | 0];
+  const u = perturb(a.u, .45);
+  if (u.y < -.75) { u.y = -.75; u.normalize(); }
+  tips.push({ ...a, pos: a.pos.clone(), dir: a.dir.clone(), u, radius: Math.max(.022, a.radius * .72),
+    progress: Math.max(.3, Math.min(a.progress, .65)), gen: a.gen + 1, born: simTime, children: 0, spread: .35 });
 }
 
 function growEdit(ev) {
   const now = simTime;
   sinceSide++;
-  if (sinceSide >= 4) { sinceSide = 0; growTrunk(ev); }
+  if (sinceSide >= TRUNK_EVERY) { sinceSide = 0; growTrunk(ev); }
   const tip = pickTip(ev.wiki);
   if (!tip) return;
   const isNew = ev.type === "new";
   const isBot = !!ev.bot;
   const c = (ev.comment || "").toLowerCase();
-  const removed = ev.length && typeof ev.length.old === "number" ? ev.length.new - ev.length.old : 0;
-  const isRevert = /revert|undid|rv |rollback|restor/.test(c) || removed < -1500;
-  const size = Math.abs(removed);
+  const delta = ev.length && typeof ev.length.old === "number" ? ev.length.new - ev.length.old : 0;
+  const isRevert = /revert|undid|rv |rollback|restor/.test(c) || delta < -1500;
+  const size = ev.length && typeof ev.length.old !== "number" ? (ev.length.new || 0) : Math.abs(delta);
 
-  const lenScale = 0.55 + Math.min(1.3, Math.log10(1 + size) * 0.38);
-  let len = (0.5 + Math.random() * 0.3) * lenScale * (tip.depth < 2 ? 1.25 : 1);
-  if (isNew) len *= 1.15;
-  if (isBot) len *= 0.8;
-  if ((tip.ord || 0) > 0) len *= 1.25;
+  const lenScale = .60 + Math.min(.9, Math.log10(1 + size) * .28);
+  let len = (.62 + Math.random() * .30) * lenScale;
+  if (isNew) len *= 1.2;
+  if (isBot) len *= .8;
 
-  // A branch keeps its own heading and slowly curls upward; it only changes
-  // heading when a new side branch splits off (see the lateral buds below).
-  const azNew = (tip.az ?? Math.atan2(tip.dir.z, tip.dir.x)) + (Math.random() - 0.5) * 0.35;
-  const ord = tip.ord || 0;
-  const horizLen = Math.hypot(tip.dir.x, tip.dir.z);
-  let tilt = Math.atan2(horizLen, Math.max(0.05, tip.dir.y));
-  tilt = tilt * 0.9 + (ord === 0 ? 0.03 : 0.05);          // relax toward vertical
-  tilt = THREE.MathUtils.clamp(tilt + (Math.random() - 0.5) * 0.12, 0.06, ord === 0 ? 0.75 : 1.15);
-  if (ord > 0 && (tip.gen || 0) <= 4) tilt = Math.max(tilt, 0.95 - ((tip.gen || 3) - 3) * 0.12);
-  const dir = new THREE.Vector3(Math.cos(azNew) * Math.sin(tilt), Math.cos(tilt), Math.sin(azNew) * Math.sin(tilt));
-  // crown containment: tips far from the trunk axis bend back inward and upward
-  const rad = Math.hypot(tip.pos.x, tip.pos.z);
-  if (rad > 2.6) {
-    const inward = new THREE.Vector3(-tip.pos.x / rad, 0, -tip.pos.z / rad);
-    dir.addScaledVector(inward, (rad - 2.6) * 0.55);
-    dir.y += (rad - 2.6) * 0.25;
-  }
-  dir.normalize();
+  const start = tip.pos.clone();
+  const target = crownPoint(tip.u, 1.02);
+  const to = target.clone().sub(start);
+  const distToTarget = to.length();
+  const dir = distToTarget > .001 ? to.divideScalar(distToTarget) : tip.dir.clone();
+  if (isRevert) { dir.y -= .12; dir.normalize(); }
 
-  const start = tip.pos;
+  len = Math.min(len, Math.max(.25, distToTarget));
+  // avoid tiny steps when the crown itself has risen
   const end = start.clone().addScaledVector(dir, len);
-  const bend = new THREE.Vector3((Math.random() - 0.5) * 0.3, 0.05, (Math.random() - 0.5) * 0.3);
-  const ctrl = start.clone().addScaledVector(tip.dir, len * 0.55).add(bend);
-  if ((tip.ord || 0) > 0) ctrl.y -= len * 0.12;
+  const curl = (tip.limb % 2 ? 1 : -1) * (.06 + Math.random() * .12);
+  const cv = curvedBranch(start, tip.dir, end, dir, isRevert ? .42 : .28, curl);
 
-  const r0 = Math.max(0.05, tip.radius * 0.985);
-  const r1 = Math.max(0.042, r0 * (isNew ? 0.9 : 0.955));
-  const color = wikiColor(ev.wiki, tmpC).clone();
-  if (isBot) color.multiplyScalar(0.8);
+  const r0 = Math.max(.018, tip.radius);
+  const r1 = Math.max(.013, r0 * (isNew ? .78 : .82));
+  const wc = wikiColor(ev.wiki, tmpC).clone();
+  const color = tip.col.clone().lerp(wc, .68);
+  if (isBot) color.multiplyScalar(.8);
   const kind = isRevert ? 3 : isBot ? 2 : isNew ? 1 : 0;
-  const dur = 0.9 + len * 0.5;
-  writeBranch(start, ctrl, end, r0, r1, color, now, dur, kind);
+  const dur = 1.0 + len * .45;
+  const birth = Math.max(now, Math.min(now + .3, tip.born + .3));
+  tube(start, cv.c1, cv.c2, end, r0, r1, color, birth, dur, kind);
 
-  // glowing tip that travels with the growth
-  const tipSize = isNew ? 0.75 : isBot ? 0.22 : 0.38;
-  addSprite(end, isRevert ? new THREE.Color(1, 0.3, 0.25) : color, tipSize, 0, dur, now);
-  if (isNew) addSprite(end, color.clone().lerp(new THREE.Color(1, 0.92, 0.7), 0.45), 1.7, 3, 7, now + dur * 0.8);
+  const glow = isRevert ? new THREE.Color(1, .3, .25) : color;
+  addSprite(end, glow, isNew ? .62 : isBot ? .17 : .28, 0, dur, birth);
+  if (isNew) addSprite(end, color.clone().lerp(new THREE.Color(1, .92, .7), .45), 1.2, 3, 7, birth + dur * .8);
 
-  tip.children++;
-  const leader = (tip.ord || 0) === 0;
-  const child = { pos: end, dir: dir.clone().lerp(end.clone().sub(ctrl).normalize(), 0.5).normalize(), radius: r1, depth: tip.depth + 1, children: 0, born: now, hueWiki: ev.wiki, limb: tip.limb, gen: (tip.gen || 0) + 1, az: azNew, ord: tip.ord || 0 };
-  // a branch that has forked enough times stops being a tip; side buds sprout from its middle sometimes
-  if (tip.children >= 3 + ((Math.random() * 3) | 0) || tip.depth > 40) {
-    const idx = tips.indexOf(tip);
-    if (idx >= 0) tips.splice(idx, 1);
-  } else if (Math.random() < 0.7) {
-    // leave a lateral bud partway along, giving forks
-    const m = new THREE.Vector3(); bez(start, ctrl, end, 0.45 + Math.random() * 0.3, m);
-    const sideAz = azNew + (Math.random() < 0.5 ? 1 : -1) * (0.7 + Math.random() * 0.9);
-    const side = new THREE.Vector3(Math.cos(sideAz) * 0.8, 0.6, Math.sin(sideAz) * 0.8);
-    tips.push({ pos: m, dir: side.normalize(), radius: (r0 + r1) * 0.36, depth: tip.depth + 1, children: 1, born: now, hueWiki: ev.wiki, limb: tip.limb, gen: (tip.gen || 0) + 1, az: sideAz, ord: (tip.ord || 0) + 1 });
+  const cc = crownCenter();
+  const progress = Math.max(tip.progress + .10,
+    Math.hypot((end.x - cc.x) / 3.35, (end.y - cc.y) / 2.9, (end.z - cc.z) / 3.35));
+  limbGrowth[tip.limb]++;
+  const idx = tips.indexOf(tip);
+  if (idx >= 0) tips.splice(idx, 1);
+
+  const child = { pos: end, dir: cv.tangent.clone(), u: perturb(tip.u, .08), radius: r1, depth: tip.depth + 1,
+    children: 0, born: birth, hueWiki: ev.wiki, limb: tip.limb, gen: tip.gen + 1, progress, col: color,
+    spread: Math.max(.18, tip.spread * .78) };
+
+  // fine companion twig, tapered to a soft point
+  if (!isRevert && Math.random() < .7) {
+    const ts = cubic(start, cv.c1, cv.c2, end, .55, new THREE.Vector3());
+    const tu = perturb(tip.u, .48);
+    const td = crownPoint(tu).sub(ts).normalize();
+    const te = ts.clone().addScaledVector(td, len * (.38 + Math.random() * .2));
+    const tv = curvedBranch(ts, dir, te, td, .25, -curl);
+    tube(ts, tv.c1, tv.c2, te, Math.max(.012, r1 * .65), .004, color, birth + dur * .4, dur, kind);
+    addFoliage(te, glow, isBot ? .10 : .16 + Math.random() * .10, birth + dur);
   }
-  tips.push(child);
-  for (let i = tips.length - 1; i >= 0; i--) if (tips[i].children === 0 && tips[i].pos.y < topY - 12) tips.splice(i, 1);
-  if (tips.length > MAX_TIPS) {
-    // retire the lowest tip that has already grown at least once (never drop fresh buds)
-    let li = -1;
-    for (let i = 0; i < tips.length; i++) if (tips[i].children > 0 && (li < 0 || tips[i].pos.y < tips[li].pos.y)) li = i;
-    if (li >= 0) tips.splice(li, 1);
+
+  if (progress < .94 && distToTarget > .30) {
+    tips.push(child);
+    if (progress < .78) saveAnchor(child);
+    if (Math.random() < (tip.gen < 2 ? .95 : .68)) {
+      const at = .5 + Math.random() * .35;
+      const m = cubic(start, cv.c1, cv.c2, end, at, new THREE.Vector3());
+      const u = perturb(tip.u, tip.spread);
+      if (u.y < -.8) { u.y = -.8; u.normalize(); }
+      tips.push({ ...child, pos: m, dir: dir.clone(), u, radius: Math.max(.014, (r0 + (r1 - r0) * at) * .70),
+        progress: Math.max(.2, progress - .10) });
+    }
+  } else {
+    addFoliage(end, glow, isBot ? .12 : .23, birth + dur);
+    // keep renewing the crown, favouring limbs that are running out of tips
+    const count = tips.reduce((n, t) => n + (t.limb === tip.limb ? 1 : 0), 0);
+    if (count < 7 || Math.random() < .25) renewTip(tip);
+  }
+  if (!tips.some(t => t.limb === tip.limb)) renewTip(tip);
+
+  while (tips.length > MAX_TIPS) {
+    let ri = -1, worst = Infinity;
+    for (let i = 0; i < tips.length; i++) {
+      const t = tips[i];
+      const score = (t.born - now) * .04 + (1 - t.progress) + Math.random() * .6;
+      if (score < worst) { worst = score; ri = i; }
+    }
+    const [removed] = tips.splice(ri, 1);
+    addFoliage(removed.pos, removed.col, .16, now);
   }
   topY = Math.max(topY, end.y);
 }
@@ -582,9 +803,10 @@ const startPerf = performance.now();
 // ---------------------------------------------------------------------------
 let orbit = 0.6, orbitVel = 0;
 let pitch = 0.08, pitchTarget = 0.08;
-let dist = 1, distTarget = 1;
+let dist = 20, distTarget = 20;
+const MAX_ZOOM_OUT = 26; // 10 times the previous maximum
 let userDist = 1;
-let focusY = 0;
+let focusY = 0.40;
 const center = new THREE.Vector3();
 const centerTarget = new THREE.Vector3();
 let lastInteract = -100;
@@ -609,14 +831,64 @@ el.addEventListener("pointermove", (e) => {
   } else if (pointers.size === 2) {
     const [a, b] = [...pointers.values()];
     const d = Math.hypot(a.x - b.x, a.y - b.y);
-    if (pinchStart > 0) userDist = THREE.MathUtils.clamp(pinchDist0 * pinchStart / Math.max(1, d), 0.35, 2.6);
+    if (pinchStart > 0) {
+      const ratio = pinchStart / Math.max(1, d);
+      let next = pinchDist0 * ratio;
+      // slightly accelerate outward pinching beyond the default view; preserve zoom-in sensitivity
+      if (ratio > 1 && next > 1) {
+        if (pinchDist0 >= 1) next = pinchDist0 * Math.pow(ratio, 1.35);
+        else next = Math.pow(next, 1.35);
+      }
+      userDist = THREE.MathUtils.clamp(next, 0.35, maxZoomOut());
+    }
   }
   lastInteract = simTime;
 });
 const release = (e) => { pointers.delete(e.pointerId); if (pointers.size < 2) pinchStart = 0; lastInteract = simTime; };
 el.addEventListener("pointerup", release);
 el.addEventListener("pointercancel", release);
-el.addEventListener("wheel", (e) => { e.preventDefault(); userDist = THREE.MathUtils.clamp(userDist * Math.exp(e.deltaY * 0.0012), 0.35, 2.6); lastInteract = simTime; }, { passive: false });
+el.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
+  const delta = e.deltaY * unit;
+  const speed = delta > 0 && userDist >= 1 ? 0.0022 : 0.0012;
+  userDist = THREE.MathUtils.clamp(userDist * Math.exp(delta * speed), 0.35, maxZoomOut());
+  lastInteract = simTime;
+}, { passive: false });
+
+function baseDistance() {
+  const aspect = camera.aspect;
+  const fit = aspect < 1 ? Math.min(1.25, Math.pow(0.95 / aspect, 0.18)) : 1;
+  return (aspect < 1 ? 15.0 : 12.5) * fit;
+}
+function treeBounds() {
+  const bottom = -3.3;
+  const top = Math.max(topY, trunkTop.y + 1.1) + 0.4;
+  return { bottom, top, mid: (bottom + top) * 0.5, height: top - bottom };
+}
+function fullTreeDistance() {
+  const b = treeBounds();
+  const aspect = camera.aspect;
+  const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
+  // leave room for the header and ticker
+  const usableV = aspect < 1 ? 0.62 : 0.78;
+  const usableH = 0.88;
+  return Math.max((b.height * 0.5) / (tanV * usableV), 3.9 / (tanV * aspect * usableH)) + 2.0;
+}
+function maxZoomOut() {
+  return Math.max(MAX_ZOOM_OUT, fullTreeDistance() * 3 / baseDistance());
+}
+document.getElementById("full-tree").addEventListener("click", () => {
+  userDist = THREE.MathUtils.clamp(Math.max(fullTreeDistance() / baseDistance(), 1.65), 0.35, maxZoomOut());
+  pitchTarget = 0.04;
+  lastInteract = simTime;
+});
+document.getElementById("reset-view").addEventListener("click", () => {
+  userDist = 1;
+  pitchTarget = 0.08;
+  orbitVel = 0;
+  lastInteract = simTime;
+});
 
 function resize() {
   const w = window.innerWidth, h = window.innerHeight;
@@ -637,11 +909,11 @@ resize();
 seedTree();
 let spawnAcc = 0;
 let fpsFrames = 0, fpsTime = 0;
-window.__wikiMind = { get total() { return total; }, get branches() { return written; }, get queue() { return queue.length; }, fps: 0, bloom: (v) => { bloom.enabled = v; }, geo: (st) => { const o = []; for (let b = st || 0; b < (st || 0) + 8; b++) { const vo = b * vpb; const ring = []; for (let k = 0; k <= RAD; k++) { const i = vo + 4 * (RAD + 1) + k; ring.push([bPos[i*3], bPos[i*3+1], bPos[i*3+2]].map(v => +v.toFixed(2))); } o.push(ring); } return o; }, cam: () => ({ p: camera.position.toArray(), f: focusY, d: dist, tips: [tips.length, tips.filter(t => t.children === 0).length, tips.filter(t => t.pos.y > topY - 4).length, +topY.toFixed(1)] }) };
+window.__wikiMind = { get total() { return total; }, get branches() { return written; }, get queue() { return queue.length; }, get trunkSegments() { return trunkSegments; }, get tips() { return tips.length; }, cam: () => ({ p: camera.position.toArray(), f: focusY, d: dist, trunk: trunkTop.toArray() }), fps: 0 };
 
 function animate() {
   requestAnimationFrame(animate);
-  const dt = Math.min(0.05, clock.getDelta());
+  const dt = Math.min(0.1, clock.getDelta());
   simTime += dt;
   fpsFrames++; fpsTime += dt;
   if (fpsTime > 1) { window.__wikiMind.fps = Math.round(fpsFrames / fpsTime); fpsFrames = 0; fpsTime = 0; }
@@ -656,12 +928,14 @@ function animate() {
     for (let i = 0; i < n; i++) growEdit(queue.shift());
   }
 
-  // camera follows the crown
-  let crown = -Infinity;
-  for (const t of tips) crown = Math.max(crown, t.pos.y);
-  if (!isFinite(crown)) crown = topY;
-  const targetFocus = crown - 2.2;
-  focusY += (targetFocus - focusY) * (1 - Math.exp(-dt * 0.6));
+  // camera rises only with the slowly growing trunk; pulling back frames the whole tree
+  const aspect = camera.aspect;
+  const bounds = treeBounds();
+  const nearFocus = trunkTop.y + 0.25;
+  const farMix = THREE.MathUtils.smoothstep(userDist, 1.0, 1.8);
+  const offset = aspect < 1 ? 0.65 : 0.4;
+  const targetFocus = THREE.MathUtils.lerp(nearFocus, bounds.mid - offset, farMix);
+  focusY += (targetFocus - focusY) * (1 - Math.exp(-dt * (farMix > 0 ? 3.0 : 1.5)));
 
   const idle = simTime - lastInteract > 4 && pointers.size === 0;
   if (idle) { orbit += dt * 0.07; pitchTarget += (0.08 - pitchTarget) * dt * 0.3; }
@@ -669,24 +943,35 @@ function animate() {
   orbitVel *= Math.pow(0.05, dt);
   pitch += (pitchTarget - pitch) * (1 - Math.exp(-dt * 6));
 
-  // frame the tree: wider on portrait screens
-  const aspect = camera.aspect;
-  const fit = aspect < 1 ? Math.min(1.35, Math.pow(0.95 / aspect, 0.28)) : 1;
-  distTarget = 13.0 * fit * userDist;
-  dist += (distTarget - dist) * (1 - Math.exp(-dt * 4));
+  const base = baseDistance();
+  distTarget = base * userDist;
+  dist = Math.exp(THREE.MathUtils.lerp(Math.log(dist), Math.log(distTarget), 1 - Math.exp(-dt * 4)));
 
-  const cy = focusY + Math.sin(pitch) * dist * 0.6 + 1.0;
+  const cy = focusY + offset + Math.sin(pitch) * dist + 1.0 * (1 - farMix);
   camera.position.set(Math.sin(orbit) * dist * Math.cos(pitch), cy, Math.cos(orbit) * dist * Math.cos(pitch));
   centerTarget.set(0, 0, 0);
-  if (tips.length) { for (const t of tips) { centerTarget.x += t.pos.x; centerTarget.z += t.pos.z; } centerTarget.x /= tips.length; centerTarget.z /= tips.length; }
   center.lerp(centerTarget, 1 - Math.exp(-dt * 0.8));
   camera.position.x += center.x; camera.position.z += center.z;
-  camera.lookAt(center.x, focusY + (aspect < 1 ? 1.2 : 0.4), center.z);
+  camera.lookAt(center.x, focusY + offset, center.z);
   if (scene.userData.dome) scene.userData.dome.position.copy(camera.position);
+
+  const far = Math.max(400, dist + bounds.height * 2 + 400);
+  const near = dist > 80 ? Math.max(0.1, dist / 200) : 0.1;
+  if (Math.abs(camera.far - far) > 1 || Math.abs(camera.near - near) > 0.01) {
+    camera.far = far; camera.near = near; camera.updateProjectionMatrix();
+  }
+  // fade and fog weaken as the camera pulls back, revealing roots through crown
+  const zoomOut = Math.max(1, dist / base);
+  const overview = THREE.MathUtils.smoothstep(zoomOut, 1.0, 1.6);
+  scene.fog.density = THREE.MathUtils.lerp(0.018, 0.0015 / zoomOut, overview);
+  branchMat.uniforms.uFar.value = overview;
+  sprMat.uniforms.uFar.value = overview;
+  setFarLOD(farLOD ? zoomOut > 2.4 : zoomOut > 2.8);
 
   branchMesh.material.uniforms.uTime.value = simTime;
   branchMesh.material.uniforms.uFocusY.value = focusY;
   sprMat.uniforms.uTime.value = simTime;
+  sprMat.uniforms.uFocusY.value = focusY;
   partMat.uniforms.uTime.value = simTime;
   partMat.uniforms.uCenter.value.set(0, focusY, 0);
 

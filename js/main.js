@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { enableFarZoom } from "./far-zoom.js";
 import {
   buildRotation4D,
   transpose4x4,
@@ -50,6 +51,7 @@ controls.enablePan = false;
 controls.minDistance = 1.8;
 controls.maxDistance = 9.0;
 controls.target.set(0, 0, 0);
+const farZoom = enableFarZoom({ THREE, camera, controls, defaultDistance: camera.position.length(), previousMax: 9 });
 
 // --- Cosmic Nebula Backdrop Sphere ---
 const nebulaGeo = new THREE.SphereGeometry(48, 32, 24);
@@ -104,7 +106,8 @@ const nebulaMat = new THREE.ShaderMaterial({
     }
   `
 });
-scene.add(new THREE.Mesh(nebulaGeo, nebulaMat));
+const nebula = new THREE.Mesh(nebulaGeo, nebulaMat);
+scene.add(nebula);
 
 
 // Soft circular radial-glow sprite texture (eliminates square WebGL point sprites)
@@ -350,6 +353,8 @@ elPause.addEventListener("click", () => {
   elPause.textContent = paused ? "Resume" : "Pause";
 });
 
+document.getElementById("btn-reset-view").addEventListener("click", () => farZoom.resetOrbit());
+
 document.getElementById("btn-dismiss-explainer").addEventListener("click", () => {
   elExplainer.classList.add("hidden");
 });
@@ -593,6 +598,10 @@ renderer.setAnimationLoop((now) => {
     handleXRControllers(rawDt);
   } else {
     controls.update();
+    const d = farZoom.update();
+    const farScale = Math.max(1, d / 9);
+    nebula.scale.setScalar(Math.max(1, (d + 10) / 46));
+    starField.scale.setScalar(farScale);
   }
 
   if (!paused) {
@@ -650,3 +659,4 @@ renderer.setAnimationLoop((now) => {
 
   renderer.render(scene, camera);
 });
+window.__farView = { distance: () => farZoom.distance(), max: () => controls.maxDistance, far: () => camera.far };

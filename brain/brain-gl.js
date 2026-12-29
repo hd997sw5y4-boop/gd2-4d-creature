@@ -594,10 +594,11 @@ export async function createBrainRenderer(canvas, regionIds) {
       group.rotation.x = pitch;
 
       const minDim = Math.min(width, height * 0.85);
-      const focal = minDim * 1.52 * Math.min(zoom, 1.04);
-      const camDist = zoom > 1.04 ? (4.25 * 1.04) / zoom : 4.25;
+      const focal = minDim * 1.52 * Math.min(Math.max(zoom, 0.55), 1.04);
+      const camDist = zoom > 1.04 ? (4.25 * 1.04) / zoom : zoom < 0.55 ? (4.25 * 0.55) / zoom : 4.25;
       camera.position.set(0, 0, camDist);
       camera.near = zoom > 1.04 ? 0.01 : 0.1;
+      camera.far = Math.max(50, camDist + 20);
       const approach = Math.log(4.25 / camDist) / Math.log(4.25 / 2.32);
       const ft = THREE.MathUtils.clamp(approach, 0, 1);
       const inside = ft * ft * (3 - 2 * ft);
