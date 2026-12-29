@@ -61,3 +61,13 @@
   .site-tabs:has(a[href="/wiki/"]) a { flex: 1 1 auto; min-width: 0; padding: 2px 4px; font-size: 12px; line-height: 1.15; text-align: center; white-space: normal; }
   .site-tabs:has(a[href="/wiki/"]) .site-tabs-inner > span { display: none; }
 }
+/* Five tabs (adds Earth): keep them on one row on narrow phones. */
+@media (max-width: 720px) {
+  .site-tabs { padding-left: max(4px, env(safe-area-inset-left, 0px)); padding-right: max(4px, env(safe-area-inset-right, 0px)); }
+  .site-tabs .site-tabs-inner { gap: 3px; width: 100%; }
+  .site-tabs .site-tabs-inner > span { display: none; }
+  .site-tabs a { flex: 1 1 0; min-width: 0; padding: 2px 3px; font-size: 12px; line-height: 1.15; text-align: center; white-space: nowrap; }
+}
+@media (max-width: 380px) {
+  .site-tabs a { font-size: 11px; padding: 2px 2px; }
+}

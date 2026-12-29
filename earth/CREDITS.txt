@@ -1,0 +1,20 @@
+Earth tab credits
+
+Earth imagery
+- Day: NASA Blue Marble (public domain), 4096x2048, via the three-globe example assets.
+- Night lights: NASA Black Marble (public domain), via the three-globe example assets.
+- Ocean specular mask and surface normal map: NASA-derived planet textures distributed with the three.js examples (public domain NASA source imagery).
+- Textures were resized and converted to WebP for mobile.
+
+Live weather
+- Clouds: NASA GIBS, VIIRS NOAA-20 Corrected Reflectance (True Color), daily mosaic. NASA imagery is public domain.
+- Precipitation: NASA GIBS, IMERG Precipitation Rate (30 min).
+- RainViewer public API was checked; its satellite infrared layer was empty, so NASA GIBS is used.
+
+Live news
+- Headlines and links from public RSS feeds: BBC News, BBC Sport, NPR, The New York Times, Al Jazeera, France 24, DW, CBS News, NBC News, ESPN, TechCrunch, The Verge, Ars Technica, ScienceDaily.
+- Headlines remain the property of their publishers and link back to the original stories.
+- Locations: places named in each headline, geocoded with the GeoNames gazetteer (CC BY 4.0, https://www.geonames.org).
+
+Rendering
+- Three.js, MIT license.

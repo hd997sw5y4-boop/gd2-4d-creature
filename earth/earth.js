@@ -1,0 +1,695 @@
+
+import * as THREE from "three";
+
+const $ = (id) => document.getElementById(id);
+const DEG = Math.PI / 180;
+const isPhone = Math.min(window.innerWidth, window.innerHeight) < 820;
+const CAT_COLORS = { world: "#ffb547", business: "#3ddc97", tech: "#4cc9ff", science: "#b388ff", sports: "#ff6b6b", entertainment: "#ff7ad9", health: "#e8ff6b" };
+const CAT_LABEL = { world: "World", business: "Business", tech: "Tech", science: "Science", sports: "Sports", entertainment: "Entertainment", health: "Health" };
+
+function latLonToVec3(lat, lon, r, out = new THREE.Vector3()) {
+  const phi = (90 - lat) * DEG;
+  const theta = (lon + 180) * DEG;
+  return out.set(-r * Math.sin(phi) * Math.cos(theta), r * Math.cos(phi), r * Math.sin(phi) * Math.sin(theta));
+}
+
+function sunDirection(date, out = new THREE.Vector3()) {
+  const start = Date.UTC(date.getUTCFullYear(), 0, 0);
+  const day = (date - start) / 86400000;
+  const g = (2 * Math.PI / 365) * (day - 1 + (date.getUTCHours() - 12) / 24);
+  const eqTime = 229.18 * (0.000075 + 0.001868 * Math.cos(g) - 0.032077 * Math.sin(g) - 0.014615 * Math.cos(2 * g) - 0.040849 * Math.sin(2 * g));
+  const decl = 0.006918 - 0.399912 * Math.cos(g) + 0.070257 * Math.sin(g) - 0.006758 * Math.cos(2 * g) + 0.000907 * Math.sin(2 * g) - 0.002697 * Math.cos(3 * g) + 0.00148 * Math.sin(3 * g);
+  const utcMin = date.getUTCHours() * 60 + date.getUTCMinutes() + date.getUTCSeconds() / 60;
+  let lon = -(utcMin + eqTime - 720) / 4;
+  lon = ((lon + 540) % 360) - 180;
+  return latLonToVec3(decl / DEG, lon, 1, out);
+}
+
+const stage = $("stage");
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isPhone ? 1.75 : 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+stage.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerHeight, 0.01, 200);
+
+{
+  const N = 2600;
+  const pos = new Float32Array(N * 3);
+  const col = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, s = Math.sqrt(1 - u * u), r = 90;
+    pos.set([r * s * Math.cos(a), r * u, r * s * Math.sin(a)], i * 3);
+    const b = 0.35 + Math.random() * 0.65, warm = Math.random();
+    col.set([b * (0.85 + 0.15 * warm), b * 0.9, b * (1 - 0.15 * warm)], i * 3);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  const m = new THREE.PointsMaterial({ size: 0.22, vertexColors: true, sizeAttenuation: true, transparent: true, opacity: 0.9, depthWrite: false });
+  scene.add(new THREE.Points(g, m));
+}
+
+const loader = new THREE.TextureLoader();
+const hi = !isPhone && renderer.capabilities.maxTextureSize >= 4096;
+const texPath = (n) => "/earth/tex/" + n + (hi ? "" : "-2k") + ".webp";
+function loadTex(url, srgb) {
+  return new Promise((resolve, reject) => loader.load(url, (t) => {
+    t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    resolve(t);
+  }, undefined, reject));
+}
+
+const sunDir = sunDirection(new Date());
+
+const VERT = [
+  "varying vec2 vUv; varying vec3 vN; varying vec3 vW;",
+  "void main() {",
+  "  vUv = uv;",
+  "  vN = normalize(mat3(modelMatrix) * normal);",
+  "  vec4 w = modelMatrix * vec4(position, 1.0);",
+  "  vW = w.xyz;",
+  "  gl_Position = projectionMatrix * viewMatrix * w;",
+  "}"].join("\n");
+const VERT_N = [
+  "varying vec3 vN; varying vec3 vW;",
+  "void main() { vN = normalize(mat3(modelMatrix) * normal); vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }"].join("\n");
+
+const earthUniforms = {
+  uDay: { value: null }, uNight: { value: null }, uSpec: { value: null }, uNormal: { value: null },
+  uSun: { value: sunDir }, uCamPos: { value: new THREE.Vector3() },
+};
+const earthMat = new THREE.ShaderMaterial({
+  uniforms: earthUniforms,
+  vertexShader: VERT,
+  fragmentShader: [
+    "uniform sampler2D uDay, uNight, uSpec, uNormal;",
+    "uniform vec3 uSun, uCamPos;",
+    "varying vec2 vUv; varying vec3 vN; varying vec3 vW;",
+    "void main() {",
+    "  vec3 N = normalize(vN);",
+    "  vec3 V = normalize(uCamPos - vW);",
+    "  vec3 L = normalize(uSun);",
+    "  vec3 nTex = texture2D(uNormal, vUv).xyz * 2.0 - 1.0;",
+    "  vec3 dp1 = dFdx(vW), dp2 = dFdy(vW);",
+    "  vec2 duv1 = dFdx(vUv), duv2 = dFdy(vUv);",
+    "  vec3 T = normalize(dp1 * duv2.y - dp2 * duv1.y + vec3(1e-6));",
+    "  vec3 B = normalize(-dp1 * duv2.x + dp2 * duv1.x + vec3(1e-6));",
+    "  vec3 Nr = normalize(N + (T * nTex.x + B * nTex.y) * 0.45);",
+    "  float dayMix = smoothstep(-0.12, 0.22, dot(N, L));",
+    "  vec3 day = texture2D(uDay, vUv).rgb;",
+    "  vec3 night = texture2D(uNight, vUv).rgb;",
+    "  float ocean = texture2D(uSpec, vUv).r;",
+    "  float diff = clamp(dot(Nr, L), 0.0, 1.0);",
+    "  vec3 col = day * (0.05 + 1.0 * pow(diff, 0.8));",
+    "  vec3 H = normalize(L + V);",
+    "  float spec = pow(max(dot(N, H), 0.0), 220.0) * 2.2 + pow(max(dot(N, H), 0.0), 28.0) * 0.10;",
+    "  col += vec3(1.0, 0.96, 0.88) * spec * ocean * smoothstep(0.0, 0.2, dot(N, L));",
+    "  vec3 nightCol = day * 0.03 + vec3(0.003, 0.005, 0.012) + night * vec3(1.0, 0.84, 0.58) * 4.0;",
+    "  col = mix(nightCol, col, dayMix);",
+    "  float term = 1.0 - smoothstep(0.0, 0.3, abs(dot(N, L)));",
+    "  col = mix(col, col * vec3(1.1, 0.9, 0.78), term * 0.45 * dayMix);",
+    "  float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);",
+    "  vec3 atmCol = mix(vec3(0.10, 0.18, 0.42), vec3(0.30, 0.56, 1.0), dayMix);",
+    "  col += atmCol * fres * (0.2 + 0.8 * dayMix);",
+    "  gl_FragColor = vec4(col, 1.0);",
+    "  #include <tonemapping_fragment>",
+    "  #include <colorspace_fragment>",
+    "}"].join("\n"),
+});
+const earth = new THREE.Mesh(new THREE.SphereGeometry(1, isPhone ? 128 : 192, isPhone ? 96 : 128), earthMat);
+scene.add(earth);
+
+const cloudUniforms = { uCloud: { value: null }, uSun: { value: sunDir }, uCamPos: { value: new THREE.Vector3() }, uOpacity: { value: 0 } };
+const cloudMat = new THREE.ShaderMaterial({
+  uniforms: cloudUniforms, transparent: true, depthWrite: false,
+  vertexShader: VERT,
+  fragmentShader: [
+    "uniform sampler2D uCloud; uniform vec3 uSun, uCamPos; uniform float uOpacity;",
+    "varying vec2 vUv; varying vec3 vN; varying vec3 vW;",
+    "void main() {",
+    "  vec4 c = texture2D(uCloud, vUv);",
+    "  vec3 N = normalize(vN);",
+    "  vec3 V = normalize(uCamPos - vW);",
+    "  float ndl = dot(N, normalize(uSun));",
+    "  float lit = smoothstep(-0.18, 0.25, ndl);",
+    "  vec3 light = mix(vec3(0.07, 0.09, 0.16), vec3(1.0), lit);",
+    "  float limb = smoothstep(0.0, 0.22, dot(N, V));",
+    "  float a = c.a * uOpacity * limb;",
+    "  gl_FragColor = vec4(c.rgb * light, a);",
+    "  #include <tonemapping_fragment>",
+    "  #include <colorspace_fragment>",
+    "}"].join("\n"),
+});
+const clouds = new THREE.Mesh(new THREE.SphereGeometry(1.012, isPhone ? 96 : 160, isPhone ? 64 : 96), cloudMat);
+clouds.visible = false;
+scene.add(clouds);
+
+const atmMat = new THREE.ShaderMaterial({
+  uniforms: { uSun: { value: sunDir } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: VERT_N,
+  fragmentShader: [
+    "uniform vec3 uSun; varying vec3 vN; varying vec3 vW;",
+    "void main() {",
+    "  vec3 N = normalize(vN);",
+    "  vec3 V = normalize(cameraPosition - vW);",
+    "  float ndv = max(dot(N, V), 0.0);",
+    "  float fres = pow(1.0 - ndv, 3.2);",
+    "  float lit = smoothstep(-0.35, 0.35, dot(N, normalize(uSun)));",
+    "  vec3 c = mix(vec3(0.08, 0.16, 0.42), vec3(0.36, 0.64, 1.0), lit);",
+    "  float a = fres * (0.12 + 0.88 * lit) * 0.95;",
+    "  gl_FragColor = vec4(c * a * 1.4, a);",
+    "}"].join("\n"),
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(1.012, 128, 96), atmMat));
+
+const glassMat = new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: VERT_N,
+  fragmentShader: [
+    "varying vec3 vN; varying vec3 vW;",
+    "void main() {",
+    "  vec3 N = normalize(vN);",
+    "  vec3 V = normalize(cameraPosition - vW);",
+    "  float ndv = max(dot(N, V), 0.0);",
+    "  float fres = pow(1.0 - ndv, 4.5);",
+    "  vec3 Lh = normalize(vec3(-0.55, 0.65, 0.8));",
+    "  float hl = pow(max(dot(reflect(-Lh, N), V), 0.0), 70.0);",
+    "  float hl2 = pow(max(dot(reflect(-normalize(vec3(0.6, -0.3, 0.7)), N), V), 0.0), 20.0);",
+    "  vec3 c = vec3(0.75, 0.88, 1.0) * fres * 0.2 + vec3(1.0) * hl * 0.45 + vec3(0.8, 0.9, 1.0) * hl2 * 0.05;",
+    "  gl_FragColor = vec4(c, 1.0);",
+    "}"].join("\n"),
+});
+scene.add(new THREE.Mesh(new THREE.SphereGeometry(1.03, 96, 64), glassMat));
+
+// ---------- markers ----------
+const markerUniforms = { uTime: { value: 0 }, uPixelRatio: { value: renderer.getPixelRatio() }, uCamDist: { value: 3 } };
+const markerMat = new THREE.ShaderMaterial({
+  uniforms: markerUniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  vertexShader: [
+    "attribute vec3 aColor; attribute float aSize; attribute float aPhase; attribute float aVis;",
+    "uniform float uTime, uPixelRatio, uCamDist;",
+    "varying vec3 vColor; varying float vPhase; varying float vVis;",
+    "void main() {",
+    "  vColor = aColor; vPhase = aPhase; vVis = aVis;",
+    "  vec4 mv = modelViewMatrix * vec4(position, 1.0);",
+    "  float zoom = clamp(3.0 / uCamDist, 0.6, 2.0);",
+    "  gl_PointSize = aSize * zoom * uPixelRatio * (0.92 + 0.08 * sin(uTime * 2.0 + aPhase));",
+    "  gl_Position = projectionMatrix * mv;",
+    "}"].join("\n"),
+  fragmentShader: [
+    "uniform float uTime; varying vec3 vColor; varying float vPhase; varying float vVis;",
+    "void main() {",
+    "  if (vVis < 0.01) discard;",
+    "  vec2 p = gl_PointCoord - 0.5;",
+    "  float d = length(p) * 2.0;",
+    "  if (d > 1.0) discard;",
+    "  float core = smoothstep(0.30, 0.10, d);",
+    "  float glow = pow(1.0 - d, 2.4) * 0.8;",
+    "  float t = fract(uTime * 0.45 + vPhase);",
+    "  float ring = smoothstep(0.07, 0.0, abs(d - t)) * (1.0 - t) * 0.8;",
+    "  float a = (core + glow * 0.7 + ring) * vVis;",
+    "  vec3 c = mix(vColor, vec3(1.0), core * 0.7);",
+    "  gl_FragColor = vec4(c * a, a);",
+    "}"].join("\n"),
+});
+let markerPoints = null;
+let stories = [];
+let unlocated = [];
+let clusters = [];
+let filter = "all";
+let newsError = false;
+
+function buildMarkers() {
+  if (markerPoints) { scene.remove(markerPoints); markerPoints.geometry.dispose(); }
+  const map = new Map();
+  clusters = [];
+  for (const s of stories) {
+    const key = s.lat.toFixed(1) + "," + s.lon.toFixed(1);
+    let c = map.get(key);
+    if (!c) { c = { lat: s.lat, lon: s.lon, place: s.place, items: [] }; map.set(key, c); clusters.push(c); }
+    c.items.push(s);
+  }
+  const n = clusters.length;
+  const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), size = new Float32Array(n), phase = new Float32Array(n), vis = new Float32Array(n);
+  const v = new THREE.Vector3();
+  clusters.forEach((c, i) => {
+    latLonToVec3(c.lat, c.lon, 1.018, v);
+    pos.set([v.x, v.y, v.z], i * 3);
+    c.dir = v.clone().normalize();
+    phase[i] = Math.random();
+  });
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  g.setAttribute("aColor", new THREE.BufferAttribute(col, 3));
+  g.setAttribute("aSize", new THREE.BufferAttribute(size, 1));
+  g.setAttribute("aPhase", new THREE.BufferAttribute(phase, 1));
+  g.setAttribute("aVis", new THREE.BufferAttribute(vis, 1));
+  markerPoints = new THREE.Points(g, markerMat);
+  markerPoints.frustumCulled = false;
+  scene.add(markerPoints);
+  applyFilter();
+}
+
+function applyFilter() {
+  if (markerPoints) {
+    const col = markerPoints.geometry.getAttribute("aColor");
+    const size = markerPoints.geometry.getAttribute("aSize");
+    const vis = markerPoints.geometry.getAttribute("aVis");
+    const color = new THREE.Color();
+    const now = Date.now();
+    clusters.forEach((c, i) => {
+      const items = filter === "all" ? c.items : c.items.filter((s) => s.category === filter);
+      c.visible = items.length > 0;
+      vis.setX(i, c.visible ? 1 : 0);
+      if (!c.visible) return;
+      const lead = items[0];
+      color.set(CAT_COLORS[filter === "all" ? lead.category : filter] || "#ffffff");
+      col.setXYZ(i, color.r, color.g, color.b);
+      const ageH = lead.time ? (now - Date.parse(lead.time)) / 3600e3 : 24;
+      const recency = THREE.MathUtils.clamp(1.25 - ageH / 36, 0.8, 1.25);
+      size.setX(i, (30 + Math.min(items.length, 12) * 2.2) * recency);
+    });
+    col.needsUpdate = size.needsUpdate = vis.needsUpdate = true;
+  }
+  buildTicker();
+}
+
+// ---------- camera ----------
+const HOME = { lat: 18, lon: -20, dist: 3.35 };
+const view = { ...HOME };
+const goal = { ...HOME };
+const vel = { lat: 0, lon: 0 };
+let lastInteract = -100;
+let flying = null;
+const MIN_D = 1.18, MAX_D = 16;
+
+function fitHomeDist() {
+  const aspect = window.innerWidth / window.innerHeight;
+  const halfFov = (camera.fov * DEG) / 2;
+  const need = 1.25 / Math.sin(Math.atan(Math.tan(halfFov) * Math.min(aspect, 1)));
+  return Math.max(3.1, need);
+}
+
+function updateCamera() {
+  latLonToVec3(view.lat, view.lon, view.dist, camera.position);
+  camera.up.set(0, 1, 0);
+  camera.lookAt(0, 0, 0);
+}
+
+const pointers = new Map();
+let pinchStart = 0, pinchDist0 = 0, moved = 0, downAt = 0;
+const el = renderer.domElement;
+el.addEventListener("pointerdown", (e) => {
+  el.setPointerCapture(e.pointerId);
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  moved = 0; downAt = performance.now();
+  vel.lat = vel.lon = 0;
+  flying = null;
+  lastInteract = performance.now() / 1000;
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    pinchStart = Math.hypot(a.x - b.x, a.y - b.y);
+    pinchDist0 = goal.dist;
+  }
+});
+el.addEventListener("pointermove", (e) => {
+  const p = pointers.get(e.pointerId);
+  if (!p) return;
+  const dx = e.clientX - p.x, dy = e.clientY - p.y;
+  p.x = e.clientX; p.y = e.clientY;
+  lastInteract = performance.now() / 1000;
+  if (pointers.size === 1) {
+    moved += Math.abs(dx) + Math.abs(dy);
+    const k = 0.18 * Math.max(0.08, (goal.dist - 1) / 2.4);
+    const dLon = -dx * k, dLat = dy * k;
+    goal.lon += dLon; goal.lat = THREE.MathUtils.clamp(goal.lat + dLat, -85, 85);
+    vel.lon = dLon; vel.lat = dLat;
+  } else if (pointers.size === 2) {
+    moved += 100;
+    const [a, b] = [...pointers.values()];
+    const d = Math.hypot(a.x - b.x, a.y - b.y);
+    if (pinchStart > 0) goal.dist = THREE.MathUtils.clamp(pinchDist0 * (pinchStart / d), MIN_D, MAX_D);
+  }
+});
+function endPointer(e) {
+  const wasTap = pointers.size === 1 && moved < 8 && performance.now() - downAt < 450;
+  pointers.delete(e.pointerId);
+  if (pointers.size < 2) pinchStart = 0;
+  if (wasTap) handleTap(e.clientX, e.clientY);
+  lastInteract = performance.now() / 1000;
+}
+el.addEventListener("pointerup", endPointer);
+el.addEventListener("pointercancel", (e) => pointers.delete(e.pointerId));
+el.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  goal.dist = THREE.MathUtils.clamp(goal.dist * Math.exp(e.deltaY * 0.0012), MIN_D, MAX_D);
+  lastInteract = performance.now() / 1000;
+  flying = null;
+}, { passive: false });
+
+function flyTo(lat, lon, dist) {
+  const dLon = ((lon - view.lon + 540) % 360) - 180;
+  flying = { t: 0, dur: 1.5, lat0: view.lat, lon0: view.lon, d0: view.dist, lat1: lat, lon1: view.lon + dLon, d1: dist ?? Math.min(view.dist, 2.4) };
+  vel.lat = vel.lon = 0;
+  lastInteract = performance.now() / 1000 + 5;
+}
+
+$("btn-reset").addEventListener("click", () => { flyTo(HOME.lat, HOME.lon, fitHomeDist()); hideCard(); });
+$("btn-in").addEventListener("click", () => { goal.dist = Math.max(MIN_D, goal.dist / 1.45); lastInteract = performance.now() / 1000; });
+$("btn-out").addEventListener("click", () => { goal.dist = Math.min(MAX_D, goal.dist * 1.45); lastInteract = performance.now() / 1000; });
+
+const tmpV = new THREE.Vector3();
+function handleTap(x, y) {
+  if (!markerPoints) { hideCard(); return; }
+  let best = -1, bestD = 28;
+  for (let i = 0; i < clusters.length; i++) {
+    const c = clusters[i];
+    if (!c.visible) continue;
+    tmpV.copy(c.dir);
+    if (tmpV.dot(camera.position) < 1.02) continue;
+    tmpV.multiplyScalar(1.018).project(camera);
+    const sx = (tmpV.x * 0.5 + 0.5) * window.innerWidth, sy = (-tmpV.y * 0.5 + 0.5) * window.innerHeight;
+    const d = Math.hypot(sx - x, sy - y);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  if (best >= 0) openCluster(clusters[best]);
+  else hideCard();
+}
+
+// ---------- card ----------
+const card = $("card");
+function timeAgo(iso) {
+  if (!iso) return "";
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  if (m < 1) return "just now";
+  if (m < 60) return m + " min ago";
+  const h = Math.round(m / 60);
+  if (h < 48) return h + " h ago";
+  return Math.round(h / 24) + " days ago";
+}
+function fillCard(s, siblings) {
+  const cat = s.category in CAT_COLORS ? s.category : "world";
+  $("card-cat").textContent = CAT_LABEL[cat];
+  $("card-cat").style.setProperty("--cc", CAT_COLORS[cat]);
+  $("card-time").textContent = timeAgo(s.time);
+  $("card-title").textContent = s.title;
+  $("card-source").textContent = s.source;
+  $("card-place").textContent = s.place ? "📍 " + s.place : "No place named in headline";
+  $("card-link").href = s.link;
+  const more = $("card-more");
+  more.innerHTML = "";
+  const others = siblings ? siblings.filter((x) => x !== s) : [];
+  if (others.length) {
+    const label = document.createElement("div");
+    label.className = "card-sub";
+    label.textContent = others.length + " more stor" + (others.length === 1 ? "y" : "ies") + " here";
+    more.appendChild(label);
+    for (const o of others.slice(0, 8)) {
+      const b = document.createElement("button");
+      b.textContent = o.title;
+      b.addEventListener("click", () => fillCard(o, siblings));
+      more.appendChild(b);
+    }
+  }
+  card.hidden = false;
+}
+function openCluster(c) {
+  const items = filter === "all" ? c.items : c.items.filter((s) => s.category === filter);
+  if (!items.length) return;
+  fillCard(items[0], items);
+  flyTo(c.lat, c.lon, Math.min(view.dist, 2.3));
+}
+function hideCard() { card.hidden = true; }
+$("card-close").addEventListener("click", hideCard);
+
+// ---------- ticker ----------
+let tickerX = 0, tickerW = 0;
+function buildTicker() {
+  const track = $("ticker-track");
+  const list = [...stories, ...unlocated].filter((s) => filter === "all" || s.category === filter)
+    .sort((a, b) => (Date.parse(b.time || 0) || 0) - (Date.parse(a.time || 0) || 0)).slice(0, 40);
+  track.innerHTML = "";
+  tickerW = 0;
+  if (!list.length) {
+    const s = document.createElement("span");
+    s.className = "src";
+    s.textContent = newsError ? "Live news unavailable right now" : "Loading live headlines…";
+    track.appendChild(s);
+    return;
+  }
+  for (let rep = 0; rep < 2; rep++) {
+    for (const s of list) {
+      const b = document.createElement("button");
+      const dot = document.createElement("i");
+      dot.style.setProperty("--c", CAT_COLORS[s.category] || "#fff");
+      b.appendChild(dot);
+      b.appendChild(document.createTextNode(s.title));
+      const src = document.createElement("span");
+      src.className = "src";
+      src.textContent = s.place ? " · " + s.place : " · " + s.source;
+      b.appendChild(src);
+      b.addEventListener("click", () => {
+        if (s.lat != null) {
+          const c = clusters.find((k) => k.items.includes(s));
+          fillCard(s, c ? (filter === "all" ? c.items : c.items.filter((x) => x.category === filter)) : [s]);
+          flyTo(s.lat, s.lon, Math.min(view.dist, 2.3));
+        } else fillCard(s, [s]);
+      });
+      track.appendChild(b);
+      const sep = document.createElement("span");
+      sep.className = "sep";
+      sep.textContent = "◆";
+      track.appendChild(sep);
+    }
+  }
+  tickerX = 0;
+  requestAnimationFrame(() => { tickerW = track.scrollWidth / 2; });
+}
+
+$("filters").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-cat]");
+  if (!b) return;
+  filter = b.dataset.cat;
+  for (const c of $("filters").children) c.classList.toggle("active", c === b);
+  applyFilter();
+  hideCard();
+});
+$("btn-info").addEventListener("click", () => { $("info").hidden = false; });
+$("info-close").addEventListener("click", () => { $("info").hidden = true; });
+$("info").addEventListener("click", (e) => { if (e.target === $("info")) $("info").hidden = true; });
+
+let weatherOn = true;
+$("btn-weather").addEventListener("click", () => {
+  weatherOn = !weatherOn;
+  $("btn-weather").setAttribute("aria-pressed", String(weatherOn));
+});
+
+// ---------- news ----------
+async function loadNews() {
+  try {
+    const r = await fetch("/api/news", { cache: "no-store" });
+    const d = await r.json();
+    if (!r.ok || !Array.isArray(d.stories) || d.stories.length === 0) throw new Error(d.error || "no stories");
+    stories = d.stories;
+    unlocated = d.unlocated || [];
+    newsError = false;
+    buildMarkers();
+    const places = new Set(stories.map((s) => s.place)).size;
+    const t = new Date(d.updated);
+    $("news-status").textContent = stories.length + " live stories at " + places + " places · updated " + t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    $("live-pill").classList.remove("off");
+  } catch (err) {
+    newsError = true;
+    $("live-pill").classList.add("off");
+    if (!stories.length) { $("news-status").textContent = "Live news unavailable right now. Retrying…"; buildTicker(); }
+  }
+}
+
+// ---------- weather ----------
+const GIBS = "https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.1.1&SRS=EPSG:4326&BBOX=-180,-90,180,90&WIDTH=2048&HEIGHT=1024&";
+function loadImage(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("image failed"));
+    img.src = url;
+  });
+}
+const isoDay = (off) => new Date(Date.now() - off * 86400e3).toISOString().slice(0, 10);
+const fmtDay = (iso) => new Date(iso + "T12:00:00Z").toLocaleDateString([], { month: "short", day: "numeric", timeZone: "UTC" });
+let baseSmall = null;
+async function getBaseSmall() {
+  if (baseSmall) return baseSmall;
+  const img = await loadImage("/earth/tex/day-2k.webp");
+  const c = document.createElement("canvas");
+  c.width = 2048; c.height = 1024;
+  const ctx = c.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, 2048, 1024);
+  baseSmall = ctx.getImageData(0, 0, 2048, 1024).data;
+  return baseSmall;
+}
+
+async function loadWeather() {
+  const status = $("weather-status");
+  let viirs = null, viirsDay = null;
+  for (const off of [1, 2, 3]) {
+    const day = isoDay(off);
+    try { viirs = await loadImage(GIBS + "LAYERS=VIIRS_NOAA20_CorrectedReflectance_TrueColor&FORMAT=image/jpeg&TIME=" + day); viirsDay = day; break; } catch {}
+  }
+  let imerg = null, imergTime = null;
+  for (const offH of [8, 12, 18, 24, 30]) {
+    const t = new Date(Date.now() - offH * 3600e3);
+    t.setUTCMinutes(0, 0, 0);
+    const iso = t.toISOString().slice(0, 19) + "Z";
+    try { imerg = await loadImage(GIBS + "LAYERS=IMERG_Precipitation_Rate_30min&FORMAT=image/png&TIME=" + iso); imergTime = t; break; } catch {}
+  }
+  if (!viirs && !imerg) { status.textContent = "Live satellite weather unavailable right now"; return; }
+  const W = 2048, H = 1024;
+  const cv = document.createElement("canvas");
+  cv.width = W; cv.height = H;
+  const ctx = cv.getContext("2d", { willReadFrequently: true });
+  const out = ctx.createImageData(W, H);
+  const o = out.data;
+  for (let j = 0; j < o.length; j += 4) { o[j] = 255; o[j + 1] = 255; o[j + 2] = 255; o[j + 3] = 0; }
+  if (viirs) {
+    const base = await getBaseSmall();
+    ctx.drawImage(viirs, 0, 0, W, H);
+    const v = ctx.getImageData(0, 0, W, H).data;
+    for (let i = 0; i < W * H; i++) {
+      const j = i * 4;
+      const r = v[j] / 255, g = v[j + 1] / 255, b = v[j + 2] / 255;
+      const lv = 0.3 * r + 0.59 * g + 0.11 * b;
+      const lb = (0.3 * base[j] + 0.59 * base[j + 1] + 0.11 * base[j + 2]) / 255;
+      const sat = Math.max(r, g, b) - Math.min(r, g, b);
+      const valid = Math.max(r, g, b) > 0.03;
+      let c = Math.min(1, Math.max(0, (lv - lb - 0.1) / 0.28)) * Math.min(1, Math.max(0, (0.35 - sat) / 0.2));
+      c *= Math.min(1, Math.max(0, (0.75 - lb) / 0.3));
+      if (!valid) c = 0;
+      const shade = 0.84 + 0.16 * lv;
+      o[j] = 255 * shade; o[j + 1] = 255 * shade; o[j + 2] = 255 * shade;
+      o[j + 3] = Math.round(Math.pow(c, 1.05) * 200);
+    }
+  }
+  if (imerg) {
+    const pc = document.createElement("canvas");
+    pc.width = W; pc.height = H;
+    const pctx = pc.getContext("2d", { willReadFrequently: true });
+    pctx.drawImage(imerg, 0, 0, W, H);
+    const p = pctx.getImageData(0, 0, W, H).data;
+    for (let i = 0; i < W * H; i++) {
+      const j = i * 4;
+      if (p[j + 3] < 20) continue;
+      const r = p[j], g = p[j + 1], b = p[j + 2];
+      if (Math.abs(r - g) < 12 && Math.abs(g - b) < 12) continue;
+      const heavy = r > 180 && g < 150;
+      o[j] = heavy ? 255 : 110; o[j + 1] = heavy ? 165 : 210; o[j + 2] = 255;
+      o[j + 3] = Math.max(o[j + 3], heavy ? 170 : 120);
+    }
+  }
+  ctx.putImageData(out, 0, 0);
+  const soft = document.createElement("canvas");
+  soft.width = W; soft.height = H;
+  const sctx = soft.getContext("2d");
+  sctx.filter = "blur(1.2px)";
+  sctx.drawImage(cv, 0, 0);
+  const tex = new THREE.CanvasTexture(soft);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  if (cloudUniforms.uCloud.value) cloudUniforms.uCloud.value.dispose();
+  cloudUniforms.uCloud.value = tex;
+  clouds.visible = true;
+  const parts = [];
+  if (viirs) parts.push("Clouds: satellite " + fmtDay(viirsDay)); else parts.push("Cloud mosaic unavailable");
+  if (imerg) parts.push("Rain: satellite " + imergTime.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }));
+  status.textContent = parts.join(" · ");
+  window.__earthWeather = { viirsDay, imerg: !!imerg };
+}
+
+async function init() {
+  HOME.dist = fitHomeDist();
+  view.dist = goal.dist = HOME.dist;
+  try {
+    const [day, night, spec, normal] = await Promise.all([
+      loadTex(texPath("day"), true), loadTex(texPath("night"), true), loadTex(texPath("spec"), false), loadTex(texPath("norm"), false),
+    ]);
+    earthUniforms.uDay.value = day;
+    earthUniforms.uNight.value = night;
+    earthUniforms.uSpec.value = spec;
+    earthUniforms.uNormal.value = normal;
+  } catch (e) { console.error("texture load failed", e); }
+  $("loading").classList.add("done");
+  loadNews();
+  loadWeather().catch(() => { $("weather-status").textContent = "Live satellite weather unavailable right now"; });
+  setInterval(loadNews, 5 * 60_000);
+  setInterval(() => loadWeather().catch(() => {}), 30 * 60_000);
+  setInterval(() => sunDirection(new Date(), sunDir), 60_000);
+}
+init();
+
+window.__earth = {
+  get stories() { return stories; },
+  get clusters() { return clusters.length; },
+  view, goal,
+  info: () => ({ textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries, calls: renderer.info.render.calls }),
+  project: (lat, lon) => { const v = latLonToVec3(lat, lon, 1.018); const front = v.dot(camera.position) > 1.02; v.project(camera); return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (-v.y * 0.5 + 0.5) * innerHeight, front }; },
+};
+
+const clock = new THREE.Clock();
+let elapsed = 0;
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  elapsed += dt;
+  const now = performance.now() / 1000;
+  if (flying) {
+    flying.t += dt;
+    const k = Math.min(1, flying.t / flying.dur);
+    const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+    const arc = Math.sin(Math.PI * k) * 0.5;
+    view.lat = goal.lat = flying.lat0 + (flying.lat1 - flying.lat0) * e;
+    view.lon = goal.lon = flying.lon0 + (flying.lon1 - flying.lon0) * e;
+    view.dist = goal.dist = flying.d0 + (flying.d1 - flying.d0) * e + arc;
+    if (k >= 1) flying = null;
+  } else {
+    if (pointers.size === 0) {
+      goal.lon += vel.lon; goal.lat = THREE.MathUtils.clamp(goal.lat + vel.lat, -85, 85);
+      const damp = Math.exp(-dt * 2.6);
+      vel.lon *= damp; vel.lat *= damp;
+      if (now - lastInteract > 6 && Math.abs(vel.lon) < 0.002) goal.lon += dt * 1.6;
+    }
+    const s = 1 - Math.exp(-dt * 9);
+    view.lat += (goal.lat - view.lat) * s;
+    const dl = ((goal.lon - view.lon + 540) % 360) - 180;
+    view.lon += dl * s;
+    view.dist += (goal.dist - view.dist) * (1 - Math.exp(-dt * 7));
+  }
+  updateCamera();
+  clouds.rotation.y = elapsed * 0.004;
+  const targetOp = weatherOn && cloudUniforms.uCloud.value ? 1 : 0;
+  cloudUniforms.uOpacity.value += (targetOp - cloudUniforms.uOpacity.value) * (1 - Math.exp(-dt * 3));
+  earthUniforms.uCamPos.value.copy(camera.position);
+  cloudUniforms.uCamPos.value.copy(camera.position);
+  markerUniforms.uTime.value = elapsed;
+  markerUniforms.uCamDist.value = view.dist;
+  const track = $("ticker-track");
+  if (tickerW > 0) {
+    tickerX -= dt * 38;
+    if (-tickerX >= tickerW) tickerX += tickerW;
+    track.style.transform = "translateX(" + tickerX + "px)";
+  }
+  renderer.render(scene, camera);
+}
+animate();
+
+window.addEventListener("resize", () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});

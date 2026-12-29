@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
+<title>Earth · Live World News Globe</title>
+<meta name="description" content="A glossy 3D Earth with live satellite weather and live global news pinned at real locations." />
+<link rel="stylesheet" href="/site-tabs.css" />
+<link rel="stylesheet" href="/earth/earth.css" />
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/" } }
+</script>
+<script type="module" src="/earth/earth.js"></script>
+</head>
+<body>
+<nav class="site-tabs" aria-label="Visualizations">
+  <div class="site-tabs-inner">
+    <a href="/">4D Creature</a>
+    <span aria-hidden="true">|</span>
+    <a href="/brain/">3D Brain</a>
+    <span aria-hidden="true">|</span>
+    <a href="/garden/">Quantum Garden</a>
+    <span aria-hidden="true">|</span>
+    <a href="/wiki/">Wiki Mind</a>
+    <span aria-hidden="true">|</span>
+    <a href="/earth/" aria-current="page">Earth</a>
+  </div>
+</nav>
+
+<div id="stage" aria-label="Interactive 3D Earth with live news and weather"></div>
+<div id="loading" class="loading"><div class="spinner"></div><span>Loading Earth…</span></div>
+
+<header class="hud-top">
+  <div class="title-row">
+    <div class="title-block">
+      <h1>Earth <span class="live-pill" id="live-pill"><i></i>Live</span></h1>
+      <p id="news-status" class="status">Loading live news…</p>
+    </div>
+    <div class="top-actions">
+      <button id="btn-weather" class="icon-btn" aria-pressed="true" title="Toggle live weather layer">☁</button>
+      <button id="btn-info" class="icon-btn" aria-label="About this globe" title="About">ⓘ</button>
+    </div>
+  </div>
+  <div class="filters" id="filters" role="tablist" aria-label="News categories">
+    <button data-cat="all" class="chip active">All</button>
+    <button data-cat="world" class="chip"><i style="--c:#ffb547"></i>World</button>
+    <button data-cat="business" class="chip"><i style="--c:#3ddc97"></i>Business</button>
+    <button data-cat="tech" class="chip"><i style="--c:#4cc9ff"></i>Tech</button>
+    <button data-cat="science" class="chip"><i style="--c:#b388ff"></i>Science</button>
+    <button data-cat="sports" class="chip"><i style="--c:#ff6b6b"></i>Sports</button>
+    <button data-cat="entertainment" class="chip"><i style="--c:#ff7ad9"></i>Entertainment</button>
+    <button data-cat="health" class="chip"><i style="--c:#e8ff6b"></i>Health</button>
+  </div>
+  <p id="weather-status" class="status weather-status">Loading live satellite weather…</p>
+</header>
+
+<div class="side-controls">
+  <button id="btn-reset" class="icon-btn" title="Reset view" aria-label="Reset view">⟲</button>
+  <button id="btn-in" class="icon-btn" title="Zoom in" aria-label="Zoom in">+</button>
+  <button id="btn-out" class="icon-btn" title="Zoom out" aria-label="Zoom out">−</button>
+</div>
+
+<article id="card" class="card" hidden aria-live="polite">
+  <button class="card-close" id="card-close" aria-label="Close">×</button>
+  <div class="card-meta"><span class="card-cat" id="card-cat"></span><span id="card-time"></span></div>
+  <h2 id="card-title"></h2>
+  <p class="card-sub"><span id="card-source"></span> · <span id="card-place"></span></p>
+  <div class="card-more" id="card-more"></div>
+  <a id="card-link" class="card-link" href="#" target="_blank" rel="noopener noreferrer">Open story ↗</a>
+</article>
+
+<footer class="ticker" id="ticker" aria-label="Live headlines">
+  <span class="ticker-label"><i></i>LIVE</span>
+  <div class="ticker-view"><div class="ticker-track" id="ticker-track"></div></div>
+</footer>
+
+<div id="info" class="info" hidden>
+  <div class="info-panel">
+    <button class="card-close" id="info-close" aria-label="Close">×</button>
+    <h2>Live Earth</h2>
+    <p>A glossy 3D Earth showing <b>live global news</b> from public news feeds across world, politics, business, tech, science, sports, entertainment and health. Each glowing dot is a real story placed where a place named in its headline is. Tap a dot to read it, or tap a headline in the ticker to fly there.</p>
+    <p>The cloud layer is <b>live satellite weather</b> from yesterday's global satellite mosaic, with today's satellite precipitation overlaid. The day and night line follows the real position of the sun, and city lights glow on the night side.</p>
+    <p><b>Controls:</b> drag to rotate, pinch or scroll to zoom from far out in space down close, tap a dot for the story. Reset returns to the full globe.</p>
+    <p class="credits"><b>Credits:</b> Earth imagery: NASA Blue Marble and Black Marble (public domain). Clouds and precipitation: NASA GIBS / VIIRS / IMERG. Precipitation radar: RainViewer. Headlines: BBC, NPR, The New York Times, Al Jazeera, France 24, DW, CBS News, NBC News, ESPN, TechCrunch, The Verge, Ars Technica, ScienceDaily, linking to the publishers. Place coordinates: GeoNames (CC BY 4.0). 3D rendering: Three.js (MIT).</p>
+  </div>
+</div>
+</body>
+</html>
