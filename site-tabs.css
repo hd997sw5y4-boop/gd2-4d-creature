@@ -55,3 +55,9 @@
   .site-tabs:has(a[href="/garden/"]) a { flex: 1 1 auto; min-width: 0; padding: 2px 4px; font-size: 12px; line-height: 1.15; text-align: center; white-space: normal; }
   .site-tabs:has(a[href="/garden/"]) .site-tabs-inner > span { display: none; }
 }
+@media (max-width: 720px) {
+  .site-tabs:has(a[href="/wiki/"]) { padding-left: max(4px, env(safe-area-inset-left, 0px)); padding-right: max(4px, env(safe-area-inset-right, 0px)); }
+  .site-tabs:has(a[href="/wiki/"]) .site-tabs-inner { gap: 3px; }
+  .site-tabs:has(a[href="/wiki/"]) a { flex: 1 1 auto; min-width: 0; padding: 2px 4px; font-size: 12px; line-height: 1.15; text-align: center; white-space: normal; }
+  .site-tabs:has(a[href="/wiki/"]) .site-tabs-inner > span { display: none; }
+}
