@@ -99,6 +99,8 @@ function makeUniforms() {
     uDim: { value: new Float32Array(MAXR).fill(1) },
     uTime: { value: 0 },
     uOpacity: { value: 1 },
+    uInside: { value: 0 },
+    uCamDist: { value: 4.25 },
   };
 }
 
@@ -116,7 +118,9 @@ varying float vDim;
 varying vec3 vGlowCol;
 varying float vC;
 varying vec3 vP;
+varying float vDepth;
 void main() {
+  vDepth = -(modelViewMatrix * vec4(position, 1.0)).z;
   vR = aRegion;
   vGlow = aGlow;
   vDim = aDim;
@@ -134,6 +138,8 @@ const shellFrag = `
 uniform float uTime;
 uniform float uOpacity;
 uniform float uBack;
+uniform float uInside;
+varying float vDepth;
 varying vec3 vN;
 varying vec3 vV;
 varying float vR;
@@ -175,7 +181,10 @@ void main() {
     alpha = max(alpha, 0.9 * g);
   }
   if (uBack > 0.5) { col *= 0.35; alpha *= 0.25; }
-  gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92) * uOpacity);
+  float softClip = mix(1.0, smoothstep(0.03, 0.35, vDepth), uInside);
+  float frontFade = uBack > 0.5 ? 1.0 : mix(1.0, 0.85, uInside * (1.0 - fres));
+  float shellFade = mix(1.0, 0.08, uInside) * frontFade * softClip;
+  gl_FragColor = vec4(col * mix(1.0, 0.45, uInside), clamp(alpha, 0.0, 0.92) * uOpacity * shellFade);
 }
 `;
 
@@ -183,6 +192,10 @@ const deepVert = shellVert;
 const deepFrag = `
 uniform float uTime;
 uniform float uBack;
+uniform float uInside;
+uniform float uPatch;
+uniform float uCamDist;
+varying float vDepth;
 varying vec3 vN;
 varying vec3 vV;
 varying float vR;
@@ -212,6 +225,38 @@ void main() {
   if (g > 0.001) {
     col = mix(col, gc * (0.55 + 0.6 * diff) + vec3(1.0) * g * 0.35 + gc * fres * 0.8, min(1.0, g * 1.1));
     alpha = mix(alpha, 0.95, g);
+  }
+  if (uInside > 0.0001) {
+    vec3 innerBase = vec3(0.92, 0.57, 0.48);
+    if (vR < 22.5) innerBase = vec3(0.55, 0.48, 0.91);
+    else if (vR < 24.5) innerBase = vec3(1.0, 0.47, 0.48);
+    else if (vR < 26.5) innerBase = vec3(0.96, 0.70, 0.35);
+    else if (vR < 29.5) innerBase = vec3(0.75, 0.65, 0.95);
+    else if (vR < 30.5) innerBase = vec3(0.40, 0.88, 0.72);
+    else if (vR < 33.5) innerBase = vec3(0.35, 0.80, 0.85);
+    else if (vR < 35.5) innerBase = vec3(0.95, 0.43, 0.72);
+    else if (vR < 36.5) innerBase = vec3(0.78, 0.57, 1.0);
+    else if (vR < 39.5) innerBase = vec3(1.0, 0.62, 0.40);
+    else if (vR < 40.5) innerBase = vec3(0.85, 0.88, 0.96);
+    else if (vR < 43.5) innerBase = vec3(0.47, 0.65, 0.95);
+    else innerBase = vec3(0.42, 0.67, 0.90);
+    float shade = 0.38 + 0.72 * diff + 0.20 * fill;
+    vec3 inside = innerBase * shade + innerBase * fres * 0.45 + vec3(1.0) * spec * 0.35;
+    inside *= mix(1.0, dim, 0.35);
+    if (g > 0.001) {
+      inside = mix(inside, gc * (0.75 + 0.45 * diff) + gc * fres * 0.5 + vec3(1.0) * g * 0.12, min(1.0, g * 0.95));
+    }
+    col = mix(col, inside, uInside);
+    alpha = mix(alpha, mix(0.88, 0.98, clamp(g, 0.0, 1.0)), uInside);
+    alpha *= mix(1.0, smoothstep(0.02, 0.16, vDepth), uInside);
+  }
+  if (uPatch > 0.5) {
+    // Open insular and cingulate patches become a faint veil so the deep nuclei stay visible.
+    float veil = mix(0.10, 0.30, clamp(g, 0.0, 1.0));
+    alpha *= mix(1.0, veil, uInside);
+  } else {
+    float entering = 1.0 - smoothstep(0.65, 1.25, uCamDist);
+    alpha *= mix(1.0, smoothstep(0.08, 0.48, vDepth), entering);
   }
   gl_FragColor = vec4(col, alpha);
 }
@@ -258,16 +303,46 @@ export async function createBrainRenderer(canvas, regionIds) {
     depthWrite: true,
     side: THREE.FrontSide,
   });
-  const deepMesh = new THREE.Mesh(mesh.deep, deepMat);
+  const coreIdx = [], patchIdx = [];
+  {
+    const ids = mesh.deep.index.array, regs = mesh.deep.userData.region;
+    for (let i = 0; i < ids.length; i += 3) {
+      const r = regs[ids[i]];
+      const dst = r >= 17.5 && r < 22.5 ? patchIdx : coreIdx;
+      dst.push(ids[i], ids[i + 1], ids[i + 2]);
+    }
+  }
+  const shared = () => {
+    const sg = new THREE.BufferGeometry();
+    for (const [name, attr] of Object.entries(mesh.deep.attributes)) sg.setAttribute(name, attr);
+    sg.boundingSphere = mesh.deep.boundingSphere;
+    return sg;
+  };
+  const coreGeo = shared(), patchGeo = shared();
+  coreGeo.setIndex(new THREE.BufferAttribute(new Uint32Array(coreIdx), 1));
+  patchGeo.setIndex(new THREE.BufferAttribute(new Uint32Array(patchIdx), 1));
+  du.uPatch = { value: 0 };
+  deepMat.uniforms.uPatch = du.uPatch;
+  const deepMesh = new THREE.Mesh(coreGeo, deepMat);
   deepMesh.renderOrder = 2;
-  group.add(backMesh, deepMesh, frontMesh);
+  const patchMesh = new THREE.Mesh(patchGeo, new THREE.ShaderMaterial({
+    vertexShader: deepVert,
+    fragmentShader: deepFrag,
+    uniforms: { ...du, uBack: { value: 0 }, uPatch: { value: 1 } },
+    transparent: true,
+    depthWrite: true,
+    side: THREE.FrontSide,
+  }));
+  patchMesh.renderOrder = 2.1;
+  group.add(backMesh, deepMesh, patchMesh, frontMesh);
 
   // faint atmosphere halo behind the brain
   const halo = new THREE.Mesh(
     new THREE.SphereGeometry(1.75, 32, 24),
     new THREE.ShaderMaterial({
       vertexShader: "varying vec3 vN; varying vec3 vV; void main(){ vec4 mv = modelViewMatrix * vec4(position,1.0); vN = normalize(normalMatrix*normal); vV = normalize(-mv.xyz); gl_Position = projectionMatrix*mv; }",
-      fragmentShader: "varying vec3 vN; varying vec3 vV; void main(){ float f = pow(clamp(dot(normalize(vN), normalize(vV)),0.0,1.0), 3.0); gl_FragColor = vec4(vec3(0.10,0.22,0.42)*f*0.55, 1.0); }",
+      uniforms: { uFade: { value: 1 } },
+      fragmentShader: "uniform float uFade; varying vec3 vN; varying vec3 vV; void main(){ float f = pow(clamp(dot(normalize(vN), normalize(vV)),0.0,1.0), 3.0); gl_FragColor = vec4(vec3(0.10,0.22,0.42)*f*0.55*uFade, 1.0); }",
       side: THREE.BackSide,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
@@ -298,6 +373,7 @@ export async function createBrainRenderer(canvas, regionIds) {
   uniform float uStrength;
   uniform float uHead;
   uniform float uInhibit;
+  uniform float uInside;
   varying float vT;
   varying vec3 vN;
   varying vec3 vV;
@@ -317,6 +393,8 @@ export async function createBrainRenderer(canvas, regionIds) {
       col += mix(uColor, vec3(1.0), 0.7) * tail * 1.6 + vec3(1.0) * head * 1.2;
       a += (tail * 0.7 + head * 0.3) * uStrength;
     }
+    col *= 1.0 + 0.35 * uInside;
+    a *= 1.0 + 0.8 * uInside;
     gl_FragColor = vec4(col * uStrength + col * 0.0, clamp(a, 0.0, 1.0));
   }`;
 
@@ -384,6 +462,7 @@ export async function createBrainRenderer(canvas, regionIds) {
             uStrength: { value: 0 },
             uHead: { value: 0 },
             uInhibit: { value: inhibit ? 1 : 0 },
+            uInside: su.uInside,
           },
           transparent: true,
           depthWrite: false,
@@ -515,7 +594,18 @@ export async function createBrainRenderer(canvas, regionIds) {
       group.rotation.x = pitch;
 
       const minDim = Math.min(width, height * 0.85);
-      const focal = minDim * 1.52 * zoom;
+      const focal = minDim * 1.52 * Math.min(zoom, 1.04);
+      const camDist = zoom > 1.04 ? (4.25 * 1.04) / zoom : 4.25;
+      camera.position.set(0, 0, camDist);
+      camera.near = zoom > 1.04 ? 0.01 : 0.1;
+      const approach = Math.log(4.25 / camDist) / Math.log(4.25 / 2.32);
+      const ft = THREE.MathUtils.clamp(approach, 0, 1);
+      const inside = ft * ft * (3 - 2 * ft);
+      su.uInside.value = inside;
+      du.uInside.value = inside;
+      du.uCamDist.value = camDist;
+      patchMesh.material.depthWrite = inside < 0.15;
+      halo.material.uniforms.uFade.value = 1 - 0.75 * inside;
       camera.aspect = width / height;
       camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(height / 2 / focal));
       const cy = height * 0.455;
@@ -588,6 +678,9 @@ export async function createBrainRenderer(canvas, regionIds) {
       }
       for (; ringIdx < rings.length; ringIdx++) rings[ringIdx].visible = false;
 
+      canvas.dataset.brainZoom = zoom.toFixed(3);
+      canvas.dataset.brainDistance = camDist.toFixed(3);
+      canvas.dataset.brainShellOpacity = (1 - 0.92 * inside).toFixed(3);
       composer.render();
     },
   };

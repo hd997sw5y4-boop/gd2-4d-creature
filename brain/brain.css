@@ -128,3 +128,10 @@ html, body {
   .brain-details-open .brain-details-body { max-height: 36vh; overflow-y: auto; padding: 2px 4px 6px; }
   .brain-details-collapsed { background: rgba(6, 8, 12, 0.88) !important; }
 }
+
+.brain-root canvas {
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}

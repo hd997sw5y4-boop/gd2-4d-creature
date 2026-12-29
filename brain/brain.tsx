@@ -1261,6 +1261,12 @@ function rgbaStr(r: number, g: number, b: number, a: number): string {
   return "rgba(" + r + ", " + g + ", " + b + ", " + a.toFixed(3) + ")";
 }
 
+const MIN_BRAIN_ZOOM = 0.55;
+const MAX_BRAIN_ZOOM = 32;
+function clampBrainZoom(z: number): number {
+  return Math.max(MIN_BRAIN_ZOOM, Math.min(MAX_BRAIN_ZOOM, z));
+}
+
 function projectPoint(
   p: Vec3,
   cosY: number,
@@ -1277,7 +1283,8 @@ function projectPoint(
   const y2 = p[1] * cosX - z1 * sinX;
   const z2 = p[1] * sinX + z1 * cosX;
 
-  const denom = Math.max(0.4, camDist - z2);
+  if (camDist < 4.25 && camDist - z2 < 0.02) return [-10000, -10000, z2];
+  const denom = camDist < 4.25 ? Math.max(0.02, camDist - z2) : Math.max(0.4, camDist - z2);
   const scale = fov / denom;
   return [cx + x1 * scale, cy - y2 * scale, z2];
 }
@@ -1444,20 +1451,31 @@ export default function InteractiveBrainCanvas() {
     pulseRef.current = { trigger: null, startTime: 0 };
   }, []);
 
-  // Native wheel zoom
+  // Native wheel, trackpad pinch and Safari gesture blocking
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const onWheel = (e: globalThis.WheelEvent) => {
       e.preventDefault();
-      const delta = -e.deltaY * 0.0011;
-      cameraRef.current.targetZoom = Math.min(
-        2.4,
-        Math.max(0.55, cameraRef.current.targetZoom + delta)
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? window.innerHeight : 1;
+      const delta = Math.max(-400, Math.min(400, e.deltaY * unit));
+      const speed = e.ctrlKey ? 0.01 : 0.0016;
+      cameraRef.current.targetZoom = clampBrainZoom(
+        cameraRef.current.targetZoom * Math.exp(-delta * speed)
       );
     };
+    const block = (e: Event) => {
+      if (e.cancelable) e.preventDefault();
+    };
     canvas.addEventListener("wheel", onWheel, { passive: false });
-    return () => canvas.removeEventListener("wheel", onWheel);
+    canvas.addEventListener("touchmove", block, { passive: false });
+    const gestures = ["gesturestart", "gesturechange", "gestureend"];
+    for (const g of gestures) canvas.addEventListener(g, block, { passive: false });
+    return () => {
+      canvas.removeEventListener("wheel", onWheel);
+      canvas.removeEventListener("touchmove", block);
+      for (const g of gestures) canvas.removeEventListener(g, block);
+    };
   }, []);
 
   // Main 60FPS Transparent Wireframe + Causal Circuit Animation Loop
@@ -1494,7 +1512,9 @@ export default function InteractiveBrainCanvas() {
       }
       cam.yaw += (cam.targetYaw - cam.yaw) * Math.min(1, dt * 10);
       cam.pitch += (cam.targetPitch - cam.pitch) * Math.min(1, dt * 10);
-      cam.zoom += (cam.targetZoom - cam.zoom) * Math.min(1, dt * 10);
+      const zoomRate = pointersRef.current.size >= 2 ? 24 : 12;
+      cam.zoom = cam.zoom * Math.pow(cam.targetZoom / cam.zoom, 1 - Math.exp(-dt * zoomRate));
+      if (Math.abs(cam.targetZoom - cam.zoom) < 0.0001) cam.zoom = cam.targetZoom;
 
       const cosY = Math.cos(cam.yaw);
       const sinY = Math.sin(cam.yaw);
@@ -1506,8 +1526,8 @@ export default function InteractiveBrainCanvas() {
       const cx = width * 0.5;
       const cy = height * 0.455;
       const minDim = Math.min(width, height * 0.85);
-      const fov = minDim * 1.52 * cam.zoom;
-      const camDist = 4.25;
+      const fov = minDim * 1.52 * Math.min(cam.zoom, 1.04);
+      const camDist = cam.zoom > 1.04 ? (4.25 * 1.04) / cam.zoom : 4.25;
 
       // Compute staggered Cause -> Result -> Regulator breathing glow
       const activeP = pulseRef.current.trigger;
@@ -1640,21 +1660,66 @@ export default function InteractiveBrainCanvas() {
     return bestId;
   }, []);
 
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ dist: number; zoom: number } | null>(null);
+
+  const beginPinch = () => {
+    const pts = Array.from(pointersRef.current.values());
+    if (pts.length >= 2) {
+      pinchRef.current = {
+        dist: Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y)),
+        zoom: cameraRef.current.targetZoom,
+      };
+      dragRef.current.moved = true;
+    } else {
+      pinchRef.current = null;
+    }
+  };
+
   const handlePointerDown = useCallback((e: PointerEvent<HTMLCanvasElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
-    dragRef.current = {
-      dragging: true,
-      moved: false,
-      lastX: e.clientX,
-      lastY: e.clientY,
-      downX: e.clientX,
-      downY: e.clientY,
-    };
+    const pointers = pointersRef.current;
+    if (e.isPrimary) {
+      pointers.clear();
+      pinchRef.current = null;
+    }
+    if (pointers.size === 0) {
+      dragRef.current = {
+        dragging: true,
+        moved: false,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        downX: e.clientX,
+        downY: e.clientY,
+      };
+    }
+    pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    dragRef.current.dragging = true;
+    if (pointers.size >= 2) {
+      beginPinch();
+      setHoveredRegionId(null);
+    }
   }, []);
 
   const handlePointerMove = useCallback(
     (e: PointerEvent<HTMLCanvasElement>) => {
-      if (dragRef.current.dragging) {
+      const pointers = pointersRef.current;
+      if (pointers.has(e.pointerId)) {
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      }
+      if (pointers.size >= 2) {
+        const pts = Array.from(pointers.values());
+        const d = Math.max(1, Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y));
+        if (!pinchRef.current) beginPinch();
+        const pinch = pinchRef.current!;
+        const raw = pinch.zoom * (d / pinch.dist);
+        cameraRef.current.targetZoom = clampBrainZoom(raw);
+        // Rebase at the limits so reversing the pinch immediately reverses the zoom.
+        if (raw !== cameraRef.current.targetZoom) beginPinch();
+        dragRef.current.moved = true;
+        return;
+      }
+      if (dragRef.current.dragging && pointers.has(e.pointerId)) {
         const dx = e.clientX - dragRef.current.lastX;
         const dy = e.clientY - dragRef.current.lastY;
         dragRef.current.lastX = e.clientX;
@@ -1674,6 +1739,7 @@ export default function InteractiveBrainCanvas() {
         );
         return;
       }
+      if (e.pointerType === "touch") return;
 
       const hit = pickNearestRegion(e.clientX, e.clientY);
       setHoveredRegionId(hit);
@@ -1684,10 +1750,29 @@ export default function InteractiveBrainCanvas() {
     [pickNearestRegion]
   );
 
+  const releasePointer = (e: PointerEvent<HTMLCanvasElement>) => {
+    const pointers = pointersRef.current;
+    pointers.delete(e.pointerId);
+    if (pointers.size >= 2) {
+      beginPinch();
+    } else {
+      pinchRef.current = null;
+      if (pointers.size === 1) {
+        const rest = Array.from(pointers.values())[0];
+        dragRef.current.lastX = rest.x;
+        dragRef.current.lastY = rest.y;
+        dragRef.current.dragging = true;
+      } else {
+        dragRef.current.dragging = false;
+      }
+    }
+  };
+
   const handlePointerUp = useCallback(
     (e: PointerEvent<HTMLCanvasElement>) => {
+      if (!pointersRef.current.has(e.pointerId)) return;
       const wasMoved = dragRef.current.moved;
-      dragRef.current.dragging = false;
+      releasePointer(e);
       if (!wasMoved) {
         const hit = pickNearestRegion(e.clientX, e.clientY);
         if (hit) {
@@ -1697,6 +1782,12 @@ export default function InteractiveBrainCanvas() {
     },
     [pickNearestRegion]
   );
+
+  const handlePointerCancel = (e: PointerEvent<HTMLCanvasElement>) => {
+    if (!pointersRef.current.has(e.pointerId)) return;
+    dragRef.current.moved = true;
+    releasePointer(e);
+  };
 
   const visibleTriggers = useMemo<CircuitTrigger[]>(() => {
     if (activeCategory === "All") return CIRCUIT_TRIGGERS;
@@ -1772,8 +1863,10 @@ export default function InteractiveBrainCanvas() {
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
+        onPointerCancel={handlePointerCancel}
+        onLostPointerCapture={handlePointerCancel}
         onPointerLeave={() => {
-          dragRef.current.dragging = false;
+          if (pointersRef.current.size === 0) dragRef.current.dragging = false;
           setHoveredRegionId(null);
         }}
         onDoubleClick={handleResetView}
