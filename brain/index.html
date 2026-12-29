@@ -12,7 +12,7 @@
   <script src="/shared/boot.js"></script>
   <script type="module" src="/shared/shell.js"></script>
 </head>
-<body>
+<body class="anat-dock-open">
   <!-- Brain anatomy meshes: BodyParts3D, © The Database Center for Life Science licensed under CC Attribution 4.0 International. -->
   <nav class="site-tabs" aria-label="Visualizations">
     <div class="site-tabs-inner">
@@ -38,10 +38,17 @@
         <button type="button" id="anat-see" aria-pressed="true">Outer brain: See-through</button>
         <button type="button" id="anat-labels-toggle" aria-pressed="true">Labels: On</button>
         <button type="button" id="anat-orbit" aria-pressed="false">Rotate: Off</button>
+        <button type="button" id="anat-circuits-toggle" aria-pressed="true">Circuits: On</button>
+        <button type="button" id="anat-hold" aria-pressed="false">Brief Pulse</button>
         <button type="button" id="anat-reset">Reset</button>
       </div>
     </div>
     <div id="anat-card" class="anat-card" hidden></div>
+    <div id="anat-circuit-card" class="anat-card anat-circuit-card" hidden></div>
+    <div id="anat-dock" class="anat-dock">
+      <div id="anat-cats" class="anat-cats" role="tablist" aria-label="Circuit categories"></div>
+      <div id="anat-trigs" class="anat-trigs" aria-label="Emotions and circuits"></div>
+    </div>
     <div id="anat-loading" class="anat-loading">Loading brain anatomy…</div>
     <p class="anat-credit">Anatomy: BodyParts3D, © The Database Center for Life Science, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a></p>
   </main>

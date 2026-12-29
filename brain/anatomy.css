@@ -1,9 +1,9 @@
 * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
 html, body { width: 100%; height: 100%; overflow: hidden; background: #07080d; color: #eef2fa; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-#anat-root { position: fixed; top: var(--site-tabs-height, 0px); left: 0; right: 0; bottom: 0; overflow: hidden; }
+#anat-root { position: fixed; top: var(--site-tabs-height, 0px); left: 0; right: 0; bottom: 0; overflow: hidden; background: radial-gradient(ellipse at 50% 38%, #2a3348 0%, #141824 42%, #07080d 78%); }
 #anat-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: grab; }
 #anat-leaders { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
-.anat-leader { fill: none; stroke: rgba(235, 240, 255, 0.75); stroke-width: 1; transition: none; }
+.anat-leader { fill: none; stroke: rgba(236, 242, 255, 0.62); stroke-width: 0.8; transition: none; }
 .anat-dot { fill: #fff; stroke: rgba(0,0,0,0.6); stroke-width: 0.8; }
 #anat-labels { position: absolute; inset: 0; pointer-events: none; }
 .anat-label {
@@ -11,7 +11,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #07080d; c
   font-size: 12px; font-weight: 600; letter-spacing: 0.01em; line-height: 1.2;
   color: #f4f7ff; white-space: nowrap;
   padding: 3px 7px; border-radius: 7px;
-  background: rgba(10, 12, 20, 0.72);
+  background: rgba(8, 10, 16, 0.62);
   border: 1px solid rgba(255, 255, 255, 0.16);
   box-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.8);
@@ -48,4 +48,33 @@ html, body { width: 100%; height: 100%; overflow: hidden; background: #07080d; c
   .anat-label { font-size: 11px; padding: 2px 6px; }
   .anat-buttons button { font-size: 11px; padding: 5px 9px; }
   .anat-card { left: 12px; right: 12px; width: auto; bottom: calc(26px + env(safe-area-inset-bottom, 0px)); }
+}
+
+/* circuits dock */
+.anat-dock {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 7;
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  background: linear-gradient(to top, rgba(4, 5, 10, 0.94) 60%, rgba(4, 5, 10, 0));
+  pointer-events: none;
+}
+.anat-dock[hidden] { display: none; }
+.anat-cats { pointer-events: auto; display: flex; gap: 3px; padding: 3px; border-radius: 999px; background: rgba(12, 14, 20, 0.86); border: 1px solid rgba(255,255,255,0.1); max-width: 100%; overflow-x: auto; }
+.anat-cat { border: 0; background: transparent; color: rgba(176, 194, 218, 0.78); font: inherit; font-size: 11px; padding: 4px 10px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
+.anat-cat-on { background: rgba(255,255,255,0.15); color: #fff; font-weight: 600; }
+.anat-trigs { pointer-events: auto; display: flex; gap: 6px; max-width: 100%; overflow-x: auto; padding: 2px 2px 4px; scrollbar-width: thin; touch-action: pan-x; }
+.anat-trig { flex-shrink: 0; display: flex; align-items: center; gap: 6px; font: inherit; font-size: 12px; color: rgba(224, 234, 246, 0.9); background: rgba(12, 14, 20, 0.82); border: 1px solid rgba(255,255,255,0.13); border-radius: 8px; padding: 6px 11px; cursor: pointer; }
+.anat-trig-on { color: #fff; border-color: rgba(255,255,255,0.7); background: rgba(255,255,255,0.12); }
+.anat-trig-dot { width: 7px; height: 7px; border-radius: 50%; }
+.anat-credit { bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
+body:not(.anat-dock-open) .anat-credit { bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }
+.anat-card { bottom: calc(92px + env(safe-area-inset-bottom, 0px)); }
+.anat-card-actions { display: flex; gap: 6px; margin-top: 8px; }
+.anat-mini { font: inherit; font-size: 11px; color: #eaf0fb; background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.18); border-radius: 999px; padding: 4px 9px; cursor: pointer; }
+.anat-circuit-cat { font-size: 10px; color: rgba(180, 200, 230, 0.8); margin-left: auto; padding-right: 8px; }
+.anat-chip-row { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; margin-top: 6px; }
+.anat-chip-title { font-size: 10px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; margin-right: 2px; }
+.anat-chip { font-size: 11px; padding: 1px 6px; border-radius: 6px; background: rgba(255,255,255,0.08); }
+@media (max-width: 520px) {
+  .anat-card { left: 12px; right: 12px; width: auto; bottom: calc(88px + env(safe-area-inset-bottom, 0px)); max-height: 34%; overflow-y: auto; }
 }
