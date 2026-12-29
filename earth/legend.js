@@ -57,6 +57,7 @@ const ICONS = {
   wave:'<path d="M3 10c3-4 6 4 9 0s6 4 9 0M3 16c3-4 6 4 9 0s6 4 9 0"/>',
   arch:'<path d="M3 18c1-11 5-12 8-5s6 6 10-5M4 21c3-7 5-7 8-2s5 3 8-3"/>',
   star:'<circle cx="12" cy="12" r="3.5" fill="currentColor"/><circle cx="12" cy="12" r="8" opacity=".35"/>',
+  liveCamera:'<circle cx="12" cy="12" r="9" fill="currentColor" stroke="none"/><path d="m10 8 6 4-6 4z" fill="#101827" stroke="none"/>',
   camera:'<rect x="3" y="6" width="18" height="13" rx="3"/><circle cx="12" cy="12.5" r="3.5"/>',
   cloud:'<path d="M7 18h11a4 4 0 0 0 0-8 6 6 0 0 0-11-1 4.5 4.5 0 0 0 0 9Z"/>'
 };
@@ -67,7 +68,7 @@ const LAYERS = [
  ["Space station","#e8f7ff","iss"],["Ships","#42e0c5","ship"],
  ["Air quality","#55e6a0","diamond"],["Wind","#b9dcff","wave"],
  ["Aurora","#4dffac","arch"],["Satellites","#a9c8ff","star"],
- ["Starlink","#ffcf75","star"],["Webcams","#ff9ed8","camera"],
+ ["Starlink","#ffcf75","star"],["Webcams (photos)","#ff9ed8","camera"],["Webcams (live video)","#ff4d5a","liveCamera"],
  ["Clouds & rain","#b7c9e8","cloud"]
 ];
 

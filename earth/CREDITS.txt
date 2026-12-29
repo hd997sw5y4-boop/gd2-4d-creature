@@ -37,3 +37,4 @@ Optional live layers
 - Regional ships and Finnish webcams: Fintraffic / Digitraffic (CC BY 4.0).
 - Singapore webcams: Land Transport Authority, via data.gov.sg.
 - US road cameras: Caltrans (California, CC BY 4.0), WSDOT (Washington), Iowa DOT (CC0), City of Austin (Texas, public domain), Kentucky Transportation Cabinet.
+- Live webcam video player: hls.js 1.7.5 (Apache License 2.0).

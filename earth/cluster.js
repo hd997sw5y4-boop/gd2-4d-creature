@@ -1,6 +1,7 @@
 import * as THREE from "three";
 
 let digitTexture = null;
+const liveClusterColor = new THREE.Color("#ff4d5a");
 function digits() {
   if (digitTexture) return digitTexture;
   const c = document.createElement("canvas");
@@ -179,7 +180,9 @@ export function createClusterLayer({ parent, camera, renderer, heightAt, color =
       const r=1+heightAt(c.lat,c.lon);
       c.size=bubbleSize(c.items.length)*scale;
       g.position.setXYZ(i,c.dir.x*r,c.dir.y*r,c.dir.z*r);
-      g.aColor.setXYZ(i,c.color.r,c.color.g,c.color.b);
+      const live=c.items.length>1&&c.items.some(it=>it.stream);
+      const clusterColor=live?liveClusterColor:c.color;
+      g.aColor.setXYZ(i,clusterColor.r,clusterColor.g,clusterColor.b);
       g.aCount.setX(i,c.items.length);
       g.aSize.setX(i,originalSingles&&c.items.length===1?0:c.size);
     });

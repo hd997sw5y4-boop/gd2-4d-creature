@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { createClusterLayer } from "./cluster.js";
+import { createWebcamVideo } from "./webcam-video.js";
 
 const D=Math.PI/180;
 const DEFS=[
@@ -24,7 +25,7 @@ for(let i=0;i<DEFS.length;) {
  if(seenDefinitions.has(DEFS[i].id)||seenDefinitions.has(key)){DEFS.splice(i,1);continue;}
  seenDefinitions.add(DEFS[i].id);seenDefinitions.add(key);i++;
 }
-const SHAPE={glow:0,ring:1,plane:2,fire:3,ship:4,storm:5,volcano:6,wave:7,diamond:8,iss:9,star:10,camera:11};
+const SHAPE={glow:0,ring:1,plane:2,fire:3,ship:4,storm:5,volcano:6,wave:7,diamond:8,iss:9,star:10,camera:11,liveCamera:12};
 
 function gmst(ms) {
  const jd=ms/86400000+2440587.5;
@@ -82,7 +83,7 @@ export function createLayers(ctx) {
  card.setAttribute("aria-live","polite");
  card.innerHTML='<button class="card-close" type="button" aria-label="Close">×</button><div class="card-meta"><span class="card-cat layer-kind"></span><span class="layer-time"></span></div><h2></h2><img class="layer-image" alt="" hidden><p class="layer-sub"></p><p class="layer-detail"></p><a class="card-link" target="_blank" rel="noopener noreferrer" hidden>More information ↗</a>';
  document.body.appendChild(card);
- card.querySelector("button").addEventListener("click",()=>card.hidden=true);
+ card.querySelector("button").addEventListener("click",()=>{card.hidden=true;stopCameraIfClosed();});
  const image=card.querySelector("img");
  let activeCamera=null,cameraToken=0;
  const cameraStatus=document.createElement("p");cameraStatus.className="layer-sub";cameraStatus.hidden=true;
@@ -91,12 +92,22 @@ export function createLayers(ctx) {
  card.querySelector(".layer-detail").insertAdjacentElement("afterend",cameraChoices);
  image.addEventListener("error",()=>{
   image.hidden=true;
-  if(activeCamera)cameraStatus.textContent="Source: "+(card.dataset.source||"Public camera")+" · Image temporarily unavailable; retrying automatically";
+  if(activeCamera&&!webcamVideo.active)cameraStatus.textContent="Source: "+(card.dataset.source||"Public camera")+" · Image temporarily unavailable; retrying automatically";
  });
- function stopCameraIfClosed(){if(card.hidden)activeCamera=null;}
+ const webcamVideo=createWebcamVideo(image,{
+  onFallback:()=>{
+   if(!activeCamera||card.hidden)return;
+   if(image.getAttribute("src")&&image.complete&&image.naturalWidth)image.hidden=false;
+   activeCamera.at=0;
+   cameraStatus.textContent="Source: "+(card.dataset.source||"Public camera")+" · Auto-refreshes every 30 seconds";
+   refreshCamera();
+  },
+  onVisibility:resume=>{if(activeCamera&&!card.hidden&&!document.hidden)resume();}
+ });
+ function stopCameraIfClosed(){if(card.hidden){activeCamera=null;webcamVideo.clear();}}
  new MutationObserver(stopCameraIfClosed).observe(card,{attributes:true,attributeFilter:["hidden"]});
  function refreshCamera() {
-  if(card.hidden||!activeCamera||document.hidden)return;
+  if(card.hidden||!activeCamera||document.hidden||webcamVideo.active)return;
   const cam=activeCamera;
   if(Date.now()-cam.at<30000)return;
   cam.at=Date.now();
@@ -107,18 +118,18 @@ export function createLayers(ctx) {
   }
   const next=new Image();
   next.onload=()=>{
-   if(activeCamera!==cam||card.hidden||document.hidden)return;
+   if(activeCamera!==cam||card.hidden||document.hidden||webcamVideo.active)return;
    image.src=next.src;image.hidden=false;
    cameraStatus.textContent="Source: "+card.dataset.source+" · Checked "+new Date().toLocaleTimeString([], {hour:"2-digit",minute:"2-digit",second:"2-digit"})+" · Auto-refreshes every 30 seconds";
   };
   next.onerror=()=>{
-   if(activeCamera!==cam||card.hidden)return;
+   if(activeCamera!==cam||card.hidden||webcamVideo.active)return;
    cameraStatus.textContent="Source: "+card.dataset.source+" · Refresh unavailable; retrying automatically";
   };
   next.src=cam.img+(cam.img.includes("?")?"&":"?")+"t="+Date.now();
  }
  const cameraTimer=setInterval(refreshCamera,5000);
- window.addEventListener("pagehide",()=>{activeCamera=null;clearInterval(cameraTimer);},{once:true});
+ window.addEventListener("pagehide",()=>{activeCamera=null;webcamVideo.clear();clearInterval(cameraTimer);},{once:true});
 
  const common={uTime:{value:0},uPixelRatio:{value:renderer.getPixelRatio()},uAlt:{value:2},uCamera:{value:new THREE.Vector3()}};
 
@@ -164,6 +175,7 @@ export function createLayers(ctx) {
     " else if(s==8){float q=abs(p.x)+abs(p.y);a=1.0-aaStep(0.4,0.55,q)+exp(-d*d*5.0)*0.2;}",
     " else if(s==9){float body=1.0-aaStep(0.08,0.16,max(abs(p.x),abs(p.y)-0.2));float panels=(1.0-aaStep(0.0,0.08,abs(abs(p.x)-0.48)-0.18))*(1.0-aaStep(0.0,0.08,abs(p.y)-0.25));float bar=1.0-aaStep(0.04,0.1,seg(p,vec2(-0.7,0.0),vec2(0.7,0.0)));a=max(max(body,panels),bar)+exp(-d*d*3.0)*0.45;}",
     " else if(s==10){a=exp(-d*d*8.0);}",
+    " else if(s==12){float body=1.0-aaStep(0.0,0.1,d-0.84);float width=max(0.0,0.43*(0.46-p.x)/0.74);float tri=step(-0.28,p.x)*step(p.x,0.46)*(1.0-aaStep(0.0,0.07,abs(p.y)-width));a=body*(1.0-0.88*tri)+exp(-d*d*4.0)*0.12;}",
     " else if(s==11){vec2 q=abs(p);float box=1.0-aaStep(0.0,0.1,max(q.x-0.62,q.y-0.4));float lens=1.0-aaStep(0.12,0.23,d);a=box*(1.0-lens*0.8)+exp(-d*d*5.0)*0.15;}",
     " else{a=exp(-d*d*12.0)+exp(-d*d*3.5)*0.35;}",
     " a*=1.0-smoothstep(1.0-max(fwidth(d),0.02),1.0,d);",
@@ -198,7 +210,7 @@ export function createLayers(ctx) {
    case "satellites":shape=10;size=it.star?4.2:4.8;c=it.star?"#ffcf75":"#a9c8ff";break;
    case "ships":shape=4;size=7;break;
    case "air":shape=0;size=22;c=it.aqi<=50?"#55e6a0":it.aqi<=100?"#f3df58":it.aqi<=150?"#ffad45":it.aqi<=200?"#ff5d62":"#c66cff";break;
-   case "webcams":shape=11;size=13;break;
+   case "webcams":shape=11;size=13;if(it.stream){shape=12;size=17;c="#ff4d5a";}break;
    case "disasters":
     size=29;
     shape=({storm:5,volcano:6,flood:7,quake:1})[it.kind]??8;
@@ -449,6 +461,24 @@ export function createLayers(ctx) {
   });
   sw.addEventListener("click",()=>setEnabled(def.id,!s.on));
  }
+ const liveFilter=document.createElement("label");
+ liveFilter.className="webcam-filter";
+ liveFilter.innerHTML='<input type="checkbox" id="webcam-live-only" role="switch"><i aria-hidden="true"></i><span>Live video only</span><span class="webcam-filter-count"></span>';
+ state.get("webcams").row.insertAdjacentElement("afterend",liveFilter);
+ const liveOnly=liveFilter.querySelector("input");
+ liveOnly.addEventListener("change",()=>{
+  const s=state.get("webcams");
+  if(liveOnly.checked&&activeCamera&&!activeCamera.item?.stream){card.hidden=true;stopCameraIfClosed();}
+  if(!s.on&&liveOnly.checked)setEnabled("webcams",true);
+  if(s.on&&s.data){
+   removeVisual(s);
+   s.items=liveOnly.checked?(s.data.items||[]).filter(it=>it.stream):(s.data.items||[]);
+   delete s.indexByItem;
+   if(s.items.length){s.points=points(s.def,s.items);scene.add(s.points);}
+   cullAccum=1;
+  }
+  renderState(s);
+ });
 
  function renderState(s) {
   s.sw.setAttribute("aria-checked",String(s.on));
@@ -466,6 +496,10 @@ export function createLayers(ctx) {
    if(s.def.id==="iss")count="In orbit";
    desc=count+" · "+d.source+(d.stale?" · cached data":"");
    if(s.def.id==="webcams"&&d.coverage)desc=count+" · "+d.coverage;
+  }
+  if(s.def.id==="webcams"){
+   const n=(s.data?.items||[]).filter(it=>it.stream).length;
+   liveFilter.querySelector(".webcam-filter-count").textContent=s.data?n.toLocaleString("en-US")+" cameras":"";
   }
   s.row.querySelector(".layer-desc").textContent=desc;
   const n=[...state.values()].filter(x=>x.on&&x.def.id!=="news"&&x.def.id!=="weather").length;
@@ -497,6 +531,7 @@ export function createLayers(ctx) {
     items=Array.from({length:2500},(_,i)=>items[Math.floor(i*step)]);
     d.total=d.total||d.items.length;
    }
+   if(s.def.id==="webcams"&&liveOnly.checked)items=items.filter(it=>it.stream);
    if(s.def.id==="iss"&&s.points) {
     s.data=d;s.items=items;
     buildOrbit(s,Date.now());
@@ -529,7 +564,7 @@ export function createLayers(ctx) {
   } else {
    if(s.controller)s.controller.abort();
    removeVisual(s);s.data=null;s.items=[];s.error=false;s.last=0;
-   if(card.dataset.layer===id){card.hidden=true;activeCamera=null;}
+   if(card.dataset.layer===id){card.hidden=true;activeCamera=null;webcamVideo.clear();}
   }
   renderState(s);
  }
@@ -539,7 +574,7 @@ export function createLayers(ctx) {
  }
  button.addEventListener("click",()=>openPanel(panel.hidden));
  panel.querySelector("#layers-close").addEventListener("click",()=>{openPanel(false);button.focus();});
- panel.querySelector("#layers-reset").addEventListener("click",()=>{for(const s of state.values())setEnabled(s.def.id,!!s.def.on);});
+ panel.querySelector("#layers-reset").addEventListener("click",()=>{liveOnly.checked=false;for(const s of state.values())setEnabled(s.def.id,!!s.def.on);});
  document.addEventListener("keydown",e=>{
   if(e.key==="Escape"&&!panel.hidden&&document.getElementById("country-picker").hidden){openPanel(false);button.focus();}
  });
@@ -570,6 +605,7 @@ export function createLayers(ctx) {
   return {x:(tmp.x*.5+.5)*innerWidth,y:(-tmp.y*.5+.5)*innerHeight};
  }
  function showCard(s,it) {
+  webcamVideo.clear();
   card.dataset.layer=s.def.id;
   card.dataset.source=it.source||s.data?.source||"Public camera";
   card.style.setProperty("--cc",s.def.color);
@@ -594,6 +630,11 @@ export function createLayers(ctx) {
   if(url)link.href=url;else link.removeAttribute("href");
   if(activeCamera)activeCamera.item=it;
   card.hidden=false;
+  if(s.def.id==="webcams"&&it.stream){
+   if(!activeCamera)activeCamera={img:img||"",at:Date.now(),token:++cameraToken,item:it};
+   if(webcamVideo.open(it))cameraStatus.textContent="Source: "+(it.source||s.data?.source||"Public camera")+" · Live video";
+   cameraStatus.hidden=false;
+  }
  }
  function handleTap(x,y) {
   if(!panel.hidden){openPanel(false);}
@@ -627,7 +668,8 @@ export function createLayers(ctx) {
     if(best.s.def.id!=="webcams")return true;
    }
   }
-  showCard(best.s,best.it);
+  const chosen=c&&best.s.def.id==="webcams"?(c.items.find(it=>it.stream)||best.it):best.it;
+  showCard(best.s,chosen);
   if(c&&c.items.length>1&&best.s.def.id==="webcams")showChoices(best.s,c.items);
   return true;
  }
@@ -636,7 +678,7 @@ export function createLayers(ctx) {
   title.textContent=items.length+(s.def.id==="webcams"?" cameras in this area":" events in this area");
   cameraChoices.replaceChildren(title);
   for(const it of items.slice(0,60)) {
-   const b=document.createElement("button");b.type="button";b.textContent=it.title;
+   const b=document.createElement("button");b.type="button";b.textContent=(s.def.id==="webcams"&&it.stream?"▶ Live · ":"")+it.title;
    b.addEventListener("click",()=>{showCard(s,it);showChoices(s,items);});
    cameraChoices.appendChild(b);
   }
@@ -770,7 +812,7 @@ export function createLayers(ctx) {
  return {
   update,handleTap,setEnabled,openPanel,
   setQuality:(fraction)=>{particleFraction=fraction;cullAccum=1;},
-  hideCard:()=>{card.hidden=true;},
+  hideCard:()=>{card.hidden=true;stopCameraIfClosed();},
   syncWeather:()=>{const s=state.get("weather");s.on=ctx.weather.get();renderState(s);},
   stats:()=>Object.fromEntries([...state].map(([id,s])=>[id,{on:s.on,count:s.items.length,loading:s.loading,error:s.error,visible:!!(s.points?.visible||s.extra?.visible)}])),
   visibleClusters:()=>[...state.values()].flatMap(s=>s.on&&s.cluster?s.cluster.current:[]),

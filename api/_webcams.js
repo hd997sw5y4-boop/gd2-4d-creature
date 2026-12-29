@@ -11,9 +11,9 @@ const feeds = [
   {
     id:"ia",state:"Iowa",source:"Iowa DOT",
     url:"https://services.arcgis.com/8lRhdTsQyJpO52F1/arcgis/rest/services/Traffic_Cameras_View/FeatureServer/0",
-    fields:"device_id,Desc_,ImageURL,FID",
+    fields:"device_id,Desc_,ImageURL,VideoURL,FID",
     home:"https://iowadot.gov/travel-tools/iowa-511/511-data-feeds",
-    parse:a=>({title:a.Desc_,image:a.ImageURL})
+    parse:a=>({title:a.Desc_,image:a.ImageURL,stream:a.VideoURL})
   },
   {
     id:"tx",state:"Texas",source:"City of Austin",
@@ -52,6 +52,46 @@ function proxyImage(raw) {
   const u=allowedImage(raw);
   return u?"/api/layers?camera="+encodeURIComponent(u.href):null;
 }
+// These public video hosts allow cross-origin playback directly in the browser.
+const streamHosts=new Set(["wzmedia.dot.ca.gov","video.iowadot.gov"]);
+function streamUrl(raw) {
+  if(typeof raw!=="string"||!raw.trim())return null;
+  try {
+    let value=raw.trim();
+    if(value.startsWith("ttps://"))value="h"+value;
+    const u=new URL(value);
+    if(u.username||u.password||u.port||!streamHosts.has(u.hostname))return null;
+    if(u.protocol!=="https:"&&u.protocol!=="http:")return null;
+    u.protocol="https:";
+    if(!u.pathname.toLowerCase().endsWith(".m3u8"))return null;
+    return u.href;
+  } catch{return null;}
+}
+async function checkStreamCORS(items) {
+  const hosts=new Map();
+  for(const c of items)if(c.stream){
+    const host=new URL(c.stream).hostname;
+    if(!hosts.has(host))hosts.set(host,[]);
+    hosts.get(host).push(c);
+  }
+  await Promise.all([...hosts.values()].map(async cams=>{
+    // Probe only small playlists. An offline camera must not disable its whole source.
+    const probes=[...new Set([0,Math.floor(cams.length/3),Math.floor(cams.length*2/3)])].map(i=>cams[i]);
+    const results=await Promise.all(probes.map(async c=>{
+      try {
+        const r=await fetch(c.stream,{headers:{Origin:"https://gd2-4d-creature.vercel.app"},signal:AbortSignal.timeout(2500)});
+        let result=null;
+        if(r.ok){
+          const origin=r.headers.get("access-control-allow-origin");
+          result=origin==="*"||origin==="https://gd2-4d-creature.vercel.app";
+        }
+        await r.body?.cancel();
+        return result;
+      }catch{return null;}
+    }));
+    if(results.includes(false)&&!results.includes(true))for(const c of cams)c.stream=null;
+  }));
+}
 function spread(list,n) {
   if(list.length<=n)return list;
   // Spread sampling across geographic cells so dense cities do not hide rural cameras.
@@ -62,6 +102,8 @@ function spread(list,n) {
     cells.get(k).push(c);
   }
   const groups=[...cells.values()],out=[];
+  // Prefer cameras with public live video within each geographic cell.
+  for(const g of groups)g.sort((a,b)=>Number(!!b.stream)-Number(!!a.stream));
   for(let i=0;out.length<n;i++) {
     let added=false;
     for(const g of groups)if(i<g.length){out.push(g[i]);added=true;if(out.length>=n)break;}
@@ -76,7 +118,7 @@ async function getJSON(url) {
   if(d.error)throw new Error("Camera feed error");
   return d;
 }
-function camera(feed,title,lat,lon,image,detail="") {
+function camera(feed,title,lat,lon,image,detail="",stream=null) {
   if(lat==null||lon==null||lat===""||lon==="")return null;
   lat=Number(lat);lon=Number(lon);
   if(!Number.isFinite(lat)||!Number.isFinite(lon)||Math.abs(lat)>90||Math.abs(lon)>180||(lat===0&&lon===0))return null;
@@ -84,7 +126,7 @@ function camera(feed,title,lat,lon,image,detail="") {
   if(!proxied)return null;
   return {lat:+lat.toFixed(4),lon:+lon.toFixed(4),title:String(title||"Road camera").trim(),
     sub:feed.state+" · United States",detail:String(detail||""),image:proxied,
-    source:feed.source,url:feed.home,country:"US",region:feed.state};
+    source:feed.source,url:feed.home,country:"US",region:feed.state,stream:streamUrl(stream)};
 }
 async function california() {
   const districts=await Promise.allSettled(Array.from({length:12},async(_,i)=>{
@@ -96,7 +138,7 @@ async function california() {
       const c=row.cctv||{},l=c.location||{};
       if(String(c.inService).toLowerCase()!=="true")continue;
       const item=camera(feed,l.locationName,l.latitude,l.longitude,c.imageData?.static?.currentImageURL,
-        [l.nearbyPlace,l.county?l.county+" County":""].filter(Boolean).join(" · "));
+        [l.nearbyPlace,l.county?l.county+" County":""].filter(Boolean).join(" · "),c.imageData?.streamingVideoURL);
       if(item)out.push(item);
     }
     return out;
@@ -116,7 +158,7 @@ async function arcgis(feed) {
     const rows=d.features||[];
     for(const f of rows) {
       const a=feed.parse(f.attributes||{});
-      const c=camera(feed,a.title,f.geometry?.y,f.geometry?.x,a.image,a.detail);
+      const c=camera(feed,a.title,f.geometry?.y,f.geometry?.x,a.image,a.detail,a.stream);
       if(c)out.push(c);
     }
     if(!d.exceededTransferLimit || !rows.length)break;
@@ -146,6 +188,7 @@ export async function usWebcams() {
       }
       if(count)coverage.push(i===0?"California":feeds[i-1].state);
     });
+    await checkStreamCORS(items);
     const data={items,coverage};
     catalog={at:Date.now(),ttl:results.every(r=>r.status==="fulfilled")?6*3600000:120000,data};
     return data;
