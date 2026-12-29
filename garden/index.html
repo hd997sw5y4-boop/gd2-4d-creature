@@ -11,7 +11,9 @@
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}
 </script>
-<script type="module" src="/garden/garden.js"></script>
+<script type="module">if (!document.documentElement.classList.contains("site-shell")) await import("/garden/garden.js");</script>
+<script src="/shared/boot.js"></script>
+<script type="module" src="/shared/shell.js"></script>
 </head>
 <body>
 <nav class="site-tabs" aria-label="Visualizations">
@@ -33,7 +35,6 @@
   <h1>Quantum Garden</h1>
   <p class="subtitle">Every branch, leaf, and bloom is unique.</p>
   <div class="garden-actions">
-    <button id="sound-toggle" type="button" aria-pressed="false" aria-label="Turn music on"><span class="sound-icon" aria-hidden="true">🔇</span><span class="sound-label">Tap for music</span></button>
     <button id="what-is-this" type="button" aria-expanded="false" aria-controls="explainer"><span aria-hidden="true">ⓘ</span> What is this</button>
   </div>
 </header>
@@ -45,7 +46,7 @@
   <p>Real quantum random numbers from a physical quantum device at <strong>OTH Regensburg in Germany</strong> decide every plant’s shape, branch angles, colors, and bloom timing.</p>
   <p>Quantum randomness is truly unpredictable, unlike the predictable patterns used by normal computer randomness. This exact garden has never existed before and never will again.</p>
   <h3>Explore</h3>
-  <p><strong>Drag</strong> to look around, <strong>pinch</strong> (or scroll) to zoom, and <strong>tap</strong> to plant a seed. Use the <strong>music button</strong> to turn the gentle music on or off. Those same random numbers also shape the music as flowers bloom.</p>
+  <p><strong>Drag</strong> to look around, <strong>pinch</strong> (or scroll) to zoom, and <strong>tap</strong> to plant a seed. Use the <strong>music button in the top bar</strong> to turn the gentle music on or off. Random numbers from the same source also shape the music, and blooming flowers add soft chimes.</p>
   <h3>Reading the bottom panel</h3>
   <p><strong>Quantum feed</strong> shows whether live data is arriving. If it goes offline, your device supplies local randomness instead. <strong>Plants</strong> counts those growing now; <strong>bytes used</strong> counts random values consumed; <strong>buffered</strong> counts values waiting to be used. Each line below shows a random value in hexadecimal (like 0x6A), the plant it shaped, and the feature it decided.</p>
   <button id="explainer-done" class="explainer-done" type="button">Explore the garden</button>

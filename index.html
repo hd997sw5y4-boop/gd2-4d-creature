@@ -16,6 +16,8 @@
       }
     }
   </script>
+<script src="/shared/boot.js"></script>
+<script type="module" src="/shared/shell.js"></script>
 </head>
 <body>
   <nav class="site-tabs" aria-label="Visualizations">
@@ -103,6 +105,6 @@
     <div class="hint-line">Drag to orbit · Pinch/scroll to zoom · Scrub W to slice through 4D</div>
   </footer>
 
-  <script type="module" src="./js/main.js"></script>
+<script type="module">if (!document.documentElement.classList.contains("site-shell")) await import("/js/main.js");</script>
 </body>
 </html>

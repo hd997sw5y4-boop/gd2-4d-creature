@@ -2,7 +2,8 @@ import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { enableFarZoom } from "/js/far-zoom.js";
 import { GardenFeed } from "./feed.js";
-import { GardenAudio, setupExplainer } from "./experience.js";
+import { setupExplainer } from "./experience.js";
+import { musicBloom } from "/shared/music.js";
 
 const TAU = Math.PI * 2;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -637,7 +638,10 @@ let nextPlantAt=0;
 let pendingTaps=[];
 
 const feed=new GardenFeed(()=>renderHUD());
-const gardenAudio=new GardenAudio($("sound-toggle"));
+const gardenAudio={get state(){
+ const host=document.documentElement.classList.contains("site-embedded")?window.parent:window;
+ return host.siteMusic?host.siteMusic.state:null;
+}};
 setupExplainer();
 
 function addMesh(plant,b){
@@ -767,7 +771,6 @@ function createPlant(target=null){
  plant.color=flowerColor(colorByte);
  plant.bloomEvents=[];
  plant.musicByte=colorByte;
- gardenAudio.remember(colorByte);
  plant.leafColor=col("#0d6654").lerp(col("#278b54"),((seed%5)/4));
  const central=1-Math.hypot(x,z)/6;
  plant.height=(1.35+unit(lengthByte)*1.35)*(.65+.65*central*central);
@@ -1133,7 +1136,7 @@ function updateGarden(dt){
    if(p.bloomEvents.length&&p.age>=p.bloomEvents[0].at){
      while(p.bloomEvents.length&&p.age>=p.bloomEvents[0].at){
        const event=p.bloomEvents.shift();
-       if(!p.wilting)gardenAudio.bloom(event.byte,p.name);
+       if(!p.wilting)musicBloom(event.byte,p.name);
      }
    }
    p.material.uniforms.uAge.value=p.age;
