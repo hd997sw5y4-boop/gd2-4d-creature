@@ -35,13 +35,18 @@
   <div class="title-row">
     <div class="title-block">
       <h1>Earth <span class="live-pill" id="live-pill"><i></i>Live</span></h1>
-      <p id="news-status" class="status">Loading live news…</p>
+      <div class="status-row">
+        <p id="news-status" class="status" aria-live="polite">Loading live news…</p>
+        <button id="country-clear" class="country-clear" type="button" hidden aria-label="Clear country and show all countries" title="Show all countries">✕</button>
+      </div>
     </div>
     <div class="top-actions">
       <button id="btn-weather" class="icon-btn" aria-pressed="true" title="Toggle live weather layer">☁</button>
       <button id="btn-info" class="icon-btn" aria-label="About this globe" title="About">ⓘ</button>
     </div>
   </div>
+  <div class="filter-bar">
+  <button id="btn-country" class="chip country-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="country-picker"><span id="country-label">📍 Country</span><span aria-hidden="true">⌄</span></button>
   <div class="filters" id="filters" role="tablist" aria-label="News categories">
     <button data-cat="all" class="chip active">All</button>
     <button data-cat="world" class="chip"><i style="--c:#ffb547"></i>World</button>
@@ -52,6 +57,8 @@
     <button data-cat="entertainment" class="chip"><i style="--c:#ff7ad9"></i>Entertainment</button>
     <button data-cat="health" class="chip"><i style="--c:#e8ff6b"></i>Health</button>
   </div>
+  </div>
+  <p id="country-empty" class="country-empty" role="status" hidden></p>
   <p id="weather-status" class="status weather-status">Loading live satellite weather…</p>
 </header>
 
@@ -75,6 +82,17 @@
   <div class="ticker-view"><div class="ticker-track" id="ticker-track"></div></div>
 </footer>
 
+<div id="country-picker" class="country-picker" hidden>
+  <div class="country-panel" role="dialog" aria-modal="true" aria-labelledby="country-heading" tabindex="-1">
+    <div class="country-head">
+      <div><h2 id="country-heading">Choose a country</h2><p id="country-subtitle">Live story counts for each country</p></div>
+      <button id="country-close" class="icon-btn" type="button" aria-label="Close country list">×</button>
+    </div>
+    <input id="country-search" type="search" placeholder="Search countries" aria-label="Search countries" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" />
+    <div id="country-list" class="country-list"></div>
+  </div>
+</div>
+
 <div id="info" class="info" hidden>
   <div class="info-panel">
     <button class="card-close" id="info-close" aria-label="Close">×</button>
@@ -82,7 +100,7 @@
     <p>A glossy 3D Earth showing <b>live global news</b> from public news feeds across world, politics, business, tech, science, sports, entertainment and health. Each glowing dot is a real story placed where a place named in its headline is. Tap a dot to read it, or tap a headline in the ticker to fly there.</p>
     <p>The cloud layer is <b>live satellite weather</b> from yesterday's global satellite mosaic, with today's satellite precipitation overlaid. The day and night line follows the real position of the sun, and city lights glow on the night side.</p>
     <p><b>Controls:</b> drag to rotate, pinch or scroll to zoom from far out in space down close, tap a dot for the story. Reset returns to the full globe.</p>
-    <p class="credits"><b>Credits:</b> Earth imagery: NASA Blue Marble and Black Marble (public domain). Clouds and precipitation: NASA GIBS / VIIRS / IMERG. Precipitation radar: RainViewer. Headlines: BBC, NPR, The New York Times, Al Jazeera, France 24, DW, CBS News, NBC News, ESPN, TechCrunch, The Verge, Ars Technica, ScienceDaily, linking to the publishers. Place coordinates: GeoNames (CC BY 4.0). 3D rendering: Three.js (MIT).</p>
+    <p class="credits"><b>Credits:</b> Earth imagery: NASA Blue Marble and Black Marble (public domain). Clouds and precipitation: NASA GIBS / VIIRS / IMERG. Precipitation radar: RainViewer. Headlines: BBC, NPR, The New York Times, Al Jazeera, France 24, DW, CBS News, NBC News, ESPN, TechCrunch, The Verge, Ars Technica, ScienceDaily, linking to the publishers. Place coordinates: GeoNames (CC BY 4.0). Country outlines: Natural Earth (public domain). 3D rendering: Three.js (MIT).</p>
   </div>
 </div>
 </body>

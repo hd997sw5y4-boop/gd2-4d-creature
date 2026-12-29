@@ -18,3 +18,4 @@ Live news
 
 Rendering
 - Three.js, MIT license.
+- Country outlines: Natural Earth, 1:50m admin 0 countries (public domain, https://www.naturalearthdata.com).

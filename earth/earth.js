@@ -264,7 +264,7 @@ function applyFilter() {
     const color = new THREE.Color();
     const now = Date.now();
     clusters.forEach((c, i) => {
-      const items = filter === "all" ? c.items : c.items.filter((s) => s.category === filter);
+      const items = c.items.filter(matchesFilter);
       c.visible = items.length > 0;
       vis.setX(i, c.visible ? 1 : 0);
       if (!c.visible) return;
@@ -278,6 +278,7 @@ function applyFilter() {
     col.needsUpdate = size.needsUpdate = vis.needsUpdate = true;
   }
   buildTicker();
+  updateNewsStatus();
 }
 
 // ---------- camera ----------
@@ -356,7 +357,8 @@ el.addEventListener("wheel", (e) => {
 function flyTo(lat, lon, dist) {
   const dLon = ((lon - view.lon + 540) % 360) - 180;
   flying = { t: 0, dur: 1.5, lat0: view.lat, lon0: view.lon, d0: view.dist, lat1: lat, lon1: view.lon + dLon, d1: dist ?? Math.min(view.dist, 2.4) };
-  vel.lat = vel.lon = 0;
+  flying.last = performance.now();
+vel.lat = vel.lon = 0;
   lastInteract = performance.now() / 1000 + 5;
 }
 
@@ -420,7 +422,7 @@ function fillCard(s, siblings) {
   card.hidden = false;
 }
 function openCluster(c) {
-  const items = filter === "all" ? c.items : c.items.filter((s) => s.category === filter);
+  const items = c.items.filter(matchesFilter);
   if (!items.length) return;
   fillCard(items[0], items);
   flyTo(c.lat, c.lon, Math.min(view.dist, 2.3));
@@ -432,14 +434,15 @@ $("card-close").addEventListener("click", hideCard);
 let tickerX = 0, tickerW = 0;
 function buildTicker() {
   const track = $("ticker-track");
-  const list = [...stories, ...unlocated].filter((s) => filter === "all" || s.category === filter)
+  const list = [...stories, ...unlocated].filter(matchesFilter)
     .sort((a, b) => (Date.parse(b.time || 0) || 0) - (Date.parse(a.time || 0) || 0)).slice(0, 40);
   track.innerHTML = "";
+  track.style.transform = "translateX(0px)";
   tickerW = 0;
   if (!list.length) {
     const s = document.createElement("span");
     s.className = "src";
-    s.textContent = newsError ? "Live news unavailable right now" : "Loading live headlines…";
+    s.textContent = newsError && !stories.length ? "Live news unavailable right now" : selectedCountry ? emptyCountryMessage() : stories.length ? "No current headlines for this topic" : "Loading live headlines…";
     track.appendChild(s);
     return;
   }
@@ -449,6 +452,7 @@ function buildTicker() {
       const dot = document.createElement("i");
       dot.style.setProperty("--c", CAT_COLORS[s.category] || "#fff");
       b.appendChild(dot);
+      if (s.country) b.dataset.country = s.country;
       b.appendChild(document.createTextNode(s.title));
       const src = document.createElement("span");
       src.className = "src";
@@ -457,7 +461,7 @@ function buildTicker() {
       b.addEventListener("click", () => {
         if (s.lat != null) {
           const c = clusters.find((k) => k.items.includes(s));
-          fillCard(s, c ? (filter === "all" ? c.items : c.items.filter((x) => x.category === filter)) : [s]);
+          fillCard(s, c ? c.items.filter(matchesFilter) : [s]);
           flyTo(s.lat, s.lon, Math.min(view.dist, 2.3));
         } else fillCard(s, [s]);
       });
@@ -497,12 +501,13 @@ async function loadNews() {
     const d = await r.json();
     if (!r.ok || !Array.isArray(d.stories) || d.stories.length === 0) throw new Error(d.error || "no stories");
     stories = d.stories;
+    assignCountries();
+    newsUpdated = d.updated;
     unlocated = d.unlocated || [];
     newsError = false;
     buildMarkers();
-    const places = new Set(stories.map((s) => s.place)).size;
-    const t = new Date(d.updated);
-    $("news-status").textContent = stories.length + " live stories at " + places + " places · updated " + t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    updateNewsStatus();
+    if (!$("country-picker").hidden && countries.length) renderCountryList();
     $("live-pill").classList.remove("off");
   } catch (err) {
     newsError = true;
@@ -612,6 +617,280 @@ async function loadWeather() {
   window.__earthWeather = { viirsDay, imerg: !!imerg };
 }
 
+
+// ---------- country picker ----------
+let countries = [];
+let countryByCode = new Map();
+let countryByName = new Map();
+let countriesPromise = null;
+let selectedCountry = null;
+let newsUpdated = null;
+let countryHighlight = null;
+let countryGlow = null;
+
+function flagEmoji(code) {
+  return String.fromCodePoint(...[...code].map((ch) => 127397 + ch.charCodeAt(0)));
+}
+function normalizeSearch(s) {
+  return String(s || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim();
+}
+function matchesFilter(s) {
+  return (filter === "all" || s.category === filter) && (!selectedCountry || s.country === selectedCountry.code);
+}
+function resolveCountry(s) {
+  if (s.country || !s.place || !countryByName.size) return s.country || null;
+  const name = s.place.trim();
+  if (countryByName.has(name)) return countryByName.get(name);
+  const parts = name.split(", ");
+  return countryByName.get(parts[parts.length - 1].trim()) || null;
+}
+function assignCountries() {
+  for (const s of stories) if (!s.country) s.country = resolveCountry(s);
+}
+function loadCountries() {
+  if (!countriesPromise) {
+    countriesPromise = fetch("/earth/countries.json").then((r) => {
+      if (!r.ok) throw new Error("countries unavailable");
+      return r.json();
+    }).then((data) => {
+      countries = data;
+      countryByCode = new Map(data.map((c) => [c.code, c]));
+      countryByName = new Map();
+      for (const c of data) {
+        countryByName.set(c.name, c.code);
+        for (const n of c.names || []) countryByName.set(n, c.code);
+        c.search = normalizeSearch([c.name, c.code, c.capital, c.alt, ...(c.names || [])].join(" "));
+      }
+      assignCountries();
+      return data;
+    }).catch((err) => { countriesPromise = null; throw err; });
+  }
+  return countriesPromise;
+}
+
+function emptyCountryMessage() {
+  if (!selectedCountry) return "";
+  const total = stories.filter((s) => s.country === selectedCountry.code).length;
+  if (!total) return "There are no current news stories in " + selectedCountry.name + ". Try another country or show all countries.";
+  return "There are no current " + (CAT_LABEL[filter] || filter).toLowerCase() + " stories in " + selectedCountry.name + ". Try another topic.";
+}
+
+function updateNewsStatus() {
+  const t = newsUpdated ? new Date(newsUpdated) : null;
+  const time = t ? " · updated " + t.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }) : "";
+  $("country-clear").hidden = !selectedCountry;
+  const empty = $("country-empty");
+  empty.hidden = true;
+  if (!selectedCountry) {
+    if (newsUpdated) {
+      const places = new Set(stories.map((s) => s.place)).size;
+      $("news-status").textContent = stories.length + " live stories at " + places + " places" + time;
+    }
+  } else {
+    const n = stories.filter(matchesFilter).length;
+    const topic = filter === "all" ? "" : CAT_LABEL[filter].toLowerCase() + " ";
+    $("news-status").textContent = n + " live " + topic + (n === 1 ? "story" : "stories") + " in " + selectedCountry.name + time;
+    if (!n && newsUpdated) { empty.textContent = emptyCountryMessage(); empty.hidden = false; }
+  }
+  const label = $("country-label");
+  label.textContent = selectedCountry ? flagEmoji(selectedCountry.code) + " " + selectedCountry.name : "📍 Country";
+  $("btn-country").classList.toggle("active", !!selectedCountry);
+}
+
+function countryDistance(c) {
+  const halfV = camera.fov * DEG / 2;
+  const halfH = Math.atan(Math.tan(halfV) * camera.aspect);
+  const beta = Math.min(halfV, halfH) * 0.78;
+  const a = Math.min(c.r, 80) * DEG;
+  const d = Math.cos(a) + Math.sin(a) / Math.tan(beta);
+  return THREE.MathUtils.clamp(d, 1.32, Math.max(fitHomeDist() * 1.15, 4));
+}
+
+function clearCountryHighlight() {
+  if (!countryHighlight) return;
+  scene.remove(countryHighlight);
+  countryHighlight.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
+  countryHighlight = null;
+  countryGlow = null;
+}
+
+function showCountryHighlight(c) {
+  clearCountryHighlight();
+  const group = new THREE.Group();
+  const seg = [];
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), p = new THREE.Vector3(), prev = new THREE.Vector3();
+  for (const ring of c.rings || []) {
+    for (let i = 0; i + 3 < ring.length; i += 2) {
+      latLonToVec3(ring[i], ring[i + 1], 1.02, a);
+      latLonToVec3(ring[i + 2], ring[i + 3], 1.02, b);
+      const angle = a.angleTo(b);
+      if (angle > 0.6) continue;
+      const steps = Math.max(1, Math.ceil(angle / 0.025));
+      prev.copy(a);
+      for (let j = 1; j <= steps; j++) {
+        p.copy(a).lerp(b, j / steps).setLength(1.02);
+        seg.push(prev.x, prev.y, prev.z, p.x, p.y, p.z);
+        prev.copy(p);
+      }
+    }
+  }
+  if (seg.length) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.Float32BufferAttribute(seg, 3));
+    const m = new THREE.LineBasicMaterial({ color: 0x7fe7ff, transparent: true, opacity: 0.95, depthWrite: false });
+    const lines = new THREE.LineSegments(g, m);
+    lines.renderOrder = 5;
+    group.add(lines);
+  }
+  // soft glowing disc over the country
+  const radius = Math.min(Math.max(c.r, 2.5), 45) * DEG * 1.35;
+  const center = latLonToVec3(c.lat, c.lon, 1);
+  const glowMat = new THREE.ShaderMaterial({
+    uniforms: { uCenter: { value: center }, uRadius: { value: radius }, uTime: { value: 0 } },
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+    vertexShader: "varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
+    fragmentShader: "uniform vec3 uCenter; uniform float uRadius; uniform float uTime; varying vec3 vP; void main(){ float d = acos(clamp(dot(normalize(vP),uCenter),-1.0,1.0)) / uRadius; if(d>1.0) discard; float a = (1.0-d)*(1.0-d)*(0.28+0.06*sin(uTime*1.6)); gl_FragColor=vec4(vec3(0.25,0.75,1.0)*a,a); }",
+  });
+  const glow = new THREE.Mesh(new THREE.SphereGeometry(1.019, 96, 64), glowMat);
+  glow.renderOrder = 4;
+  group.add(glow);
+  countryGlow = glow;
+  countryHighlight = group;
+  scene.add(group);
+}
+
+function selectCountry(code) {
+  selectedCountry = code ? countryByCode.get(code) || null : null;
+  closeCountryPicker();
+  hideCard();
+  if (selectedCountry) {
+    showCountryHighlight(selectedCountry);
+    const c = selectedCountry;
+    flyTo(THREE.MathUtils.clamp(c.lat, -80, 80), c.lon, countryDistance(c));
+  } else {
+    clearCountryHighlight();
+    flyTo(HOME.lat, HOME.lon, fitHomeDist());
+  }
+  applyFilter();
+}
+
+function renderCountryList() {
+  const list = $("country-list");
+  const q = normalizeSearch($("country-search").value);
+  const counts = new Map();
+  for (const s of stories) {
+    if (s.country && (filter === "all" || s.category === filter)) counts.set(s.country, (counts.get(s.country) || 0) + 1);
+  }
+  const total = [...counts.values()].reduce((x, y) => x + y, 0);
+  $("country-subtitle").textContent = filter === "all" ? "Live story counts for each country" : "Live " + CAT_LABEL[filter].toLowerCase() + " story counts for each country";
+  const frag = document.createDocumentFragment();
+  const make = (c) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "country-item";
+    b.dataset.country = c ? c.code : "";
+    const n = c ? (counts.get(c.code) || 0) : total;
+    if (n) b.classList.add("has-stories");
+    const active = c ? selectedCountry && selectedCountry.code === c.code : !selectedCountry;
+    if (active) { b.classList.add("selected"); b.setAttribute("aria-current", "true"); }
+    const f = document.createElement("span"); f.className = "country-flag"; f.textContent = c ? flagEmoji(c.code) : "🌍"; f.setAttribute("aria-hidden", "true");
+    const name = document.createElement("span"); name.className = "country-name"; name.textContent = c ? c.name : "All countries";
+    const count = document.createElement("span"); count.className = "country-count"; count.textContent = n; count.setAttribute("aria-label", n + (n === 1 ? " story" : " stories"));
+    b.append(f, name, count);
+    return b;
+  };
+  if (!q || "all countries".includes(q)) frag.appendChild(make(null));
+  const found = countries.filter((c) => {
+    if (!q) return true;
+    if (c.search.includes(normalizeSearch(c.name)) && normalizeSearch(c.name).includes(q)) return true;
+    if (q.length <= 2) return normalizeSearch(c.code) === q || normalizeSearch(c.name).startsWith(q) || normalizeSearch(c.alt || "").split(/\s+/).includes(q);
+    return c.search.includes(q);
+  });
+  found.sort((a, b) => {
+    const ca = counts.get(a.code) || 0, cb = counts.get(b.code) || 0;
+    if (!!ca !== !!cb) return ca ? -1 : 1;
+    if (q) {
+      const pa = normalizeSearch(a.name).startsWith(q), pb = normalizeSearch(b.name).startsWith(q);
+      if (pa !== pb) return pa ? -1 : 1;
+    }
+    return cb - ca || a.name.localeCompare(b.name);
+  });
+  for (const c of found) frag.appendChild(make(c));
+  if (!found.length) {
+    const none = document.createElement("p");
+    none.className = "country-none";
+    none.textContent = "No countries match your search.";
+    frag.appendChild(none);
+  }
+  list.replaceChildren(frag);
+  list.scrollTop = 0;
+}
+
+async function openCountryPicker() {
+  const picker = $("country-picker");
+  picker.hidden = false;
+  $("btn-country").setAttribute("aria-expanded", "true");
+  $("country-search").value = "";
+  $("country-list").innerHTML = '<p class="country-none">Loading countries…</p>';
+  syncCountryViewport();
+  if (!window.matchMedia("(pointer: coarse)").matches) $("country-search").focus();
+  else $("country-picker").querySelector(".country-panel").focus({ preventScroll: true });
+  try {
+    await loadCountries();
+    if (!picker.hidden) renderCountryList();
+  } catch {
+    $("country-list").innerHTML = '<p class="country-none">The country list could not be loaded. Close this and try again.</p>';
+  }
+}
+function closeCountryPicker() {
+  const picker = $("country-picker");
+  if (picker.hidden) return;
+  $("country-search").blur();
+  picker.hidden = true;
+  $("btn-country").setAttribute("aria-expanded", "false");
+  $("btn-country").focus({ preventScroll: true });
+}
+function syncCountryViewport() {
+  const picker = $("country-picker");
+  const vv = window.visualViewport;
+  if (vv) {
+    picker.style.height = vv.height + "px";
+    picker.style.top = vv.offsetTop + "px";
+  }
+}
+
+$("btn-country").addEventListener("click", openCountryPicker);
+$("country-close").addEventListener("click", closeCountryPicker);
+$("country-clear").addEventListener("click", () => selectCountry(null));
+$("country-picker").addEventListener("click", (e) => { if (e.target === $("country-picker")) closeCountryPicker(); });
+$("country-list").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-country]");
+  if (b) selectCountry(b.dataset.country || null);
+});
+$("country-search").addEventListener("input", () => { if (countries.length) renderCountryList(); });
+$("country-picker").addEventListener("keydown", (e) => {
+  const items = [...$("country-list").querySelectorAll("button")];
+  const i = items.indexOf(document.activeElement);
+  if (e.key === "Escape") { e.preventDefault(); closeCountryPicker(); }
+  else if (e.key === "ArrowDown") { e.preventDefault(); const n = items[Math.min(items.length - 1, i + 1)]; if (n) { n.focus(); n.scrollIntoView({ block: "nearest" }); } }
+  else if (e.key === "ArrowUp") { e.preventDefault(); if (i <= 0) $("country-search").focus(); else { items[i - 1].focus(); items[i - 1].scrollIntoView({ block: "nearest" }); } }
+  else if (e.key === "Enter" && document.activeElement === $("country-search")) {
+    e.preventDefault();
+    const q = $("country-search").value.trim();
+    const first = items.find((b) => b.dataset.country) ;
+    if (q && first) first.click();
+  } else if (e.key === "Tab") {
+    const focusable = [...$("country-picker").querySelectorAll("button, input")].filter((x) => !x.disabled);
+    if (!focusable.length) return;
+    if (e.shiftKey && document.activeElement === focusable[0]) { e.preventDefault(); focusable[focusable.length - 1].focus(); }
+    else if (!e.shiftKey && document.activeElement === focusable[focusable.length - 1]) { e.preventDefault(); focusable[0].focus(); }
+  }
+});
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", syncCountryViewport);
+  window.visualViewport.addEventListener("scroll", syncCountryViewport);
+}
+
 async function init() {
   HOME.dist = fitHomeDist();
   view.dist = goal.dist = HOME.dist;
@@ -636,6 +915,9 @@ init();
 window.__earth = {
   get stories() { return stories; },
   get clusters() { return clusters.length; },
+  get country() { return selectedCountry && selectedCountry.code; },
+  visibleCountries: () => clusters.filter((c) => c.visible).map((c) => c.items.filter(matchesFilter).map((s) => s.country)),
+  get highlight() { return !!countryHighlight; },
   view, goal,
   info: () => ({ textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries, calls: renderer.info.render.calls }),
   project: (lat, lon) => { const v = latLonToVec3(lat, lon, 1.018); const front = v.dot(camera.position) > 1.02; v.project(camera); return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (-v.y * 0.5 + 0.5) * innerHeight, front }; },
@@ -649,7 +931,8 @@ function animate() {
   elapsed += dt;
   const now = performance.now() / 1000;
   if (flying) {
-    flying.t += dt;
+    flying.t += Math.max(dt, (performance.now() - flying.last) / 1000);
+    flying.last = performance.now();
     const k = Math.min(1, flying.t / flying.dur);
     const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
     const arc = Math.sin(Math.PI * k) * 0.5;
@@ -662,7 +945,7 @@ function animate() {
       goal.lon += vel.lon; goal.lat = THREE.MathUtils.clamp(goal.lat + vel.lat, -85, 85);
       const damp = Math.exp(-dt * 2.6);
       vel.lon *= damp; vel.lat *= damp;
-      if (now - lastInteract > 6 && Math.abs(vel.lon) < 0.002) goal.lon += dt * 1.6;
+      if (!selectedCountry && now - lastInteract > 6 && Math.abs(vel.lon) < 0.002) goal.lon += dt * 1.6;
     }
     const s = 1 - Math.exp(-dt * 9);
     view.lat += (goal.lat - view.lat) * s;
@@ -684,6 +967,7 @@ function animate() {
     if (-tickerX >= tickerW) tickerX += tickerW;
     track.style.transform = "translateX(" + tickerX + "px)";
   }
+  if (countryGlow) countryGlow.material.uniforms.uTime.value = elapsed;
   renderer.render(scene, camera);
 }
 animate();

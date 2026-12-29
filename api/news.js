@@ -5,6 +5,7 @@
 // Stories whose headline names no place are returned separately (unlocated) for the ticker only.
 
 import GAZ from "./_gazetteer.json" with { type: "json" };
+import COUNTRY_CODES from "./_countries.json" with { type: "json" };
 const TTL_MS = 5 * 60_000;
 
 const FEEDS = [
@@ -149,6 +150,13 @@ function locate(title) {
   return hits[0];
 }
 
+function countryOf(label) {
+  const name = String(label || "").trim();
+  if (COUNTRY_CODES[name]) return COUNTRY_CODES[name];
+  const parts = name.split(", ");
+  return COUNTRY_CODES[parts[parts.length - 1].trim()] || null;
+}
+
 let cache = null;
 let cacheAt = 0;
 let pending = null;
@@ -187,7 +195,7 @@ async function build() {
       const dm = it.desc.match(/\b(?:in|at|near)\s+([A-Z][\w'.\u2019-]*(?:\s+[A-Z][\w'.\u2019-]*){0,2})/);
       if (dm) loc = locate(dm[1]);
     }
-    if (loc) located.push({ ...base, lat: loc.hit.lat, lon: loc.hit.lon, place: loc.hit.label, matched: loc.sub });
+    if (loc) located.push({ ...base, lat: loc.hit.lat, lon: loc.hit.lon, place: loc.hit.label, matched: loc.sub, country: countryOf(loc.hit.label) });
     else unlocated.push(base);
   }
   const byTime = (a, b) => (Date.parse(b.time || 0) || 0) - (Date.parse(a.time || 0) || 0);
