@@ -20,7 +20,7 @@ Live news
 
 Rendering
 - Three.js, MIT license.
-- Country outlines: Natural Earth (public domain, https://www.naturalearthdata.com).
+- Country outlines, state and province borders, and place names: Natural Earth (public domain, https://www.naturalearthdata.com).
 
 Detailed surface
 - Streaming imagery: NASA GIBS, Blue Marble and Landsat WELD (public domain).

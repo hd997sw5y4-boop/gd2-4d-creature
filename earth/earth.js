@@ -1,5 +1,6 @@
 
 import * as THREE from "three";
+import { initEarthLabels } from "./labels.js";
 import { createDetail } from "./detail.js";
 import { createLayers } from "./layers.js";
 import { createClusterLayer } from "./cluster.js";
@@ -1228,6 +1229,7 @@ async function init() {
   };
   window.dispatchEvent(new CustomEvent("earth:ready",{detail:window.EARTH}));
   initTimePicker();
+  initEarthLabels(window.EARTH);
   window.__earth.layers = layers;
   window.__earth.detail = () => detail.stats();
   window.__earth.setView = (lat,lon,dist) => {
