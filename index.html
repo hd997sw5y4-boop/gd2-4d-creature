@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, user-scalable=no" />
+  <meta name="theme-color" content="#04050c" />
+  <title>Hyperfauna 4D — Live Quantum Organism</title>
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="canvas-wrap" aria-label="Interactive 4D quantum organism visualization"></div>
+
+  <!-- Top-left title & quantum telemetry HUD -->
+  <header class="hud-top-left">
+    <div class="brand-row">
+      <h1>HYPERFAUNA <span class="badge-4d">4D</span></h1>
+      <button id="btn-hud-toggle" class="icon-btn" title="Toggle telemetry" aria-label="Toggle telemetry">▾</button>
+    </div>
+
+    <div id="quantum-panel" class="glass-panel">
+      <div class="status-row">
+        <span id="q-dot" class="status-dot connecting"></span>
+        <span id="q-status">Quantum feed: connecting…</span>
+      </div>
+      <div class="telemetry-grid">
+        <div class="telemetry-label">QUANTUM STREAM</div>
+        <div id="q-numbers" class="mono-val">— — — —</div>
+      </div>
+      <div class="angles-grid mono-val" id="angles-readout">
+        <span>XY <b>0°</b></span>
+        <span>XZ <b>0°</b></span>
+        <span>XW <b>0°</b></span>
+        <span>YZ <b>0°</b></span>
+        <span>YW <b>0°</b></span>
+        <span>ZW <b>0°</b></span>
+      </div>
+    </div>
+  </header>
+
+  <!-- Dismissible explainer card -->
+  <aside id="explainer" class="glass-panel explainer-card" role="note">
+    <div class="explainer-head">
+      <span class="explainer-title">Viewing a 4th Dimension</span>
+      <button id="btn-dismiss-explainer" class="close-btn" aria-label="Dismiss explainer">×</button>
+    </div>
+    <p>
+      You're seeing <strong>3D slices</strong> of a 4D creature — like a flat 2D being seeing a sphere pass through as a growing and shrinking circle.
+      Color encodes depth in the hidden 4th direction (<strong>W</strong>), and every shift is steered by live quantum randomness.
+    </p>
+    <div class="w-legend">
+      <span class="leg-neg">-W</span>
+      <span class="leg-bar"></span>
+      <span class="leg-pos">+W</span>
+    </div>
+  </aside>
+
+  <!-- Bottom control dock -->
+  <footer class="hud-bottom">
+    <div class="dock glass-panel">
+      <div class="mode-group" role="tablist" aria-label="View mode">
+        <button class="mode-btn" data-mode="slice" role="tab" aria-selected="false">Slice</button>
+        <button class="mode-btn" data-mode="shadow" role="tab" aria-selected="false">Shadow</button>
+        <button class="mode-btn active" data-mode="both" role="tab" aria-selected="true">Both</button>
+      </div>
+
+      <div class="slider-group">
+        <div class="slider-header">
+          <label for="w-slider">Slicing Hyperplane <span class="mono-inline">W = <b id="w-val">0.00</b></span></label>
+          <button id="btn-auto-w" class="pill-toggle active" title="Gently drift slice through W">Auto W</button>
+        </div>
+        <input id="w-slider" type="range" min="-1.45" max="1.45" step="0.005" value="0" aria-label="4D slice hyperplane W coordinate" />
+      </div>
+
+      <div class="action-group">
+        <button id="btn-pause" class="pill-btn" title="Pause or resume 4D motion (Space)">Pause</button>
+        <button id="btn-vr" class="pill-btn vr-btn hidden" title="Enter Meta Quest / WebXR VR">Enter VR</button>
+      </div>
+    </div>
+    <div class="hint-line">Drag to orbit · Pinch/scroll to zoom · Scrub W to slice through 4D</div>
+  </footer>
+
+  <script type="module" src="./js/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,7 @@
+{
+  "name": "gd2-4d-creature",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Live 4D quantum-driven organism visualizer (Three.js + WebXR)"
+}
