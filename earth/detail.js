@@ -8,8 +8,8 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
   const group = new THREE.Group();
   scene.add(group);
   const tiles = new Map();
-  const maxTiles = isPhone ? 48 : 80;
-  const maxActive = isPhone ? 4 : 6;
+  const maxTiles = isPhone ? 84 : 150;
+  const maxActive = isPhone ? 5 : 8;
   let active = 0;
   let queue = [];
   let wanted = new Set();
@@ -18,6 +18,12 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
   let failures = 0;
   let loaded = 0;
   const seg = isPhone ? 20 : 28;
+  let quality = 0;
+  let heightLevels = [];
+  function refreshHeightLevels(){heightLevels=[...new Set([...tiles.values()].filter(t=>t.state==="ready").map(t=>t.z))].sort((a,b)=>b-a);}
+  function smooth(a,b,x){const t=Math.max(0,Math.min(1,(x-a)/(b-a)));return t*t*(3-2*t);}
+  // Polar caps use only the continuous base sphere, avoiding overlapping polar tiles.
+  function polarWeight(lat){return smooth(-63,-56,lat)*(1-smooth(78,83,lat));}
 
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = 256;
@@ -26,11 +32,11 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
 
   const baseFrag = earthMat.fragmentShader;
   const frag = baseFrag
-    .replace("varying vec2 vUv; varying vec3 vN; varying vec3 vW;", "varying vec2 vUv; varying vec2 vTile; varying vec3 vN; varying vec3 vW; uniform sampler2D uTile, uTileNormal; uniform float uFade, uHasRelief;")
-    .replace("vec3 day = texture2D(uDay, vUv).rgb;", "vec3 day = texture2D(uTile, vTile).rgb;")
+    .replace("varying vec2 vUv; varying vec3 vN; varying vec3 vW;", "varying vec2 vUv; varying vec2 vTile; varying vec3 vN; varying vec3 vW; uniform sampler2D uTile, uTileNormal; uniform float uFade, uHasRelief, uSharp;")
+    .replace("vec3 day = baseDay(vUv);", "vec2 tp = vec2(1.0 / 256.0); vec3 tc = texture2D(uTile, vTile).rgb; vec3 avg = 0.25 * (texture2D(uTile, vTile + vec2(tp.x,0.0)).rgb + texture2D(uTile, vTile - vec2(tp.x,0.0)).rgb + texture2D(uTile, vTile + vec2(0.0,tp.y)).rgb + texture2D(uTile, vTile - vec2(0.0,tp.y)).rgb); float footprint = max(length(dFdx(vTile)),length(dFdy(vTile))) * 256.0; vec3 day = clamp(tc + (tc-avg) * uSharp * (1.0-smoothstep(1.0,2.5,footprint)),0.0,1.0);")
     .replace("vec3 Nr = normalize(N + (T * nTex.x + B * nTex.y) * 0.45);",
       "vec3 tileN = texture2D(uTileNormal, vTile).xyz * 2.0 - 1.0; vec3 Nr = uHasRelief > 0.5 ? normalize(N + (E * tileN.x + Nn * tileN.y) * (1.0 - texture2D(uSpec, vUv).r * 0.85)) : normalize(N + (E * nTex.x + Nn * nTex.y) * 0.45);")
-    .replace("gl_FragColor = vec4(col, 1.0);", "gl_FragColor = vec4(col, uFade);");
+    .replace("gl_FragColor = vec4(col, 1.0);", "float tileLatDeg = vUv.y * 180.0 - 90.0; float polar = smoothstep(-63.0,-56.0,tileLatDeg) * (1.0-smoothstep(78.0,83.0,tileLatDeg)); float tileAlpha = uFade * polar * smoothstep(-0.01,0.025,dot(N,V)); if(tileAlpha < 0.002) discard; gl_FragColor = vec4(col, tileAlpha);");
 
   const vert = [
     "attribute vec2 tileUv; varying vec2 vUv; varying vec2 vTile; varying vec3 vN; varying vec3 vW;",
@@ -90,38 +96,65 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
     return p;
   }
 
+  async function baseCanvas(z, x, y, c, g) {
+    const pz = Math.min(z, 8);
+    const f = 2 ** (z - pz);
+    const px = Math.floor(x / f), py = Math.floor(y / f);
+    if (f === 1) {
+      const bm = await bitmap(gibs(BM, z, x, y));
+      g.drawImage(bm, 0, 0, 256, 256);
+      bm.close();
+    } else {
+      const { bm } = await sharedLoad(gibs(BM, pz, px, py), "image");
+      const s = bm.width / f;
+      g.imageSmoothingEnabled = true;
+      g.imageSmoothingQuality = "high";
+      g.drawImage(bm, (x - px * f) * s, (y - py * f) * s, s, s, 0, 0, 256, 256);
+    }
+    return c;
+  }
+
   async function colorCanvas(z, x, y) {
     const c = document.createElement("canvas");
     c.width = c.height = 256;
     const g = c.getContext("2d", { willReadFrequently: true });
-    let used = false;
-    if (z > 8) {
+    const midLat=tileLat(y+.5,z);
+    if (z >= 7 && midLat > -56 && midLat < 83) {
       try {
-        const bm = await bitmap(gibs(LS, z, x, y));
-        g.drawImage(bm, 0, 0, 256, 256);
-        bm.close();
-        const d = g.getImageData(0, 0, 256, 256).data;
-        let black = 0;
-        for (let i = 0; i < d.length; i += 64) if (d[i] + d[i + 1] + d[i + 2] < 12) black++;
-        used = black < (d.length / 64) * 0.08;
+        const iz=Math.min(z,12), f=2**(z-iz);
+        const ix=Math.floor(x/f),iy=Math.floor(y/f);
+        const url=gibs(LS,iz,ix,iy);
+        let bm;
+        if(f===1) bm=await bitmap(url);
+        else bm=(await sharedLoad(url,"image")).bm;
+        const sw=bm.width/f;
+        g.imageSmoothingEnabled=true;g.imageSmoothingQuality="high";
+        g.drawImage(bm,(x-ix*f)*sw,(y-iy*f)*sw,sw,sw,0,0,256,256);
+        if(f===1)bm.close();
+        const data=g.getImageData(0,0,256,256);
+        const d=data.data;
+        let black=0,samples=0;
+        for(let i=0;i<d.length;i+=64){samples++;if(d[i]+d[i+1]+d[i+2]<18)black++;}
+        if(black===0)return c;
+        if(black<samples) {
+          const base=document.createElement("canvas");base.width=base.height=256;
+          const bg=base.getContext("2d",{willReadFrequently:true});
+          await baseCanvas(z,x,y,base,bg);
+          const b=bg.getImageData(0,0,256,256).data;
+          // Fill only missing parts of Landsat imagery instead of discarding the whole tile.
+          for(let i=0;i<d.length;i+=4) {
+            const a=smooth(6,24,d[i]+d[i+1]+d[i+2]);
+            d[i]=b[i]+(d[i]-b[i])*a;
+            d[i+1]=b[i+1]+(d[i+1]-b[i+1])*a;
+            d[i+2]=b[i+2]+(d[i+2]-b[i+2])*a;
+            d[i+3]=255;
+          }
+          g.putImageData(data,0,0);
+          return c;
+        }
       } catch {}
     }
-    if (!used) {
-      const pz = Math.min(z, 8);
-      const f = 2 ** (z - pz);
-      const px = Math.floor(x / f), py = Math.floor(y / f);
-      if (f === 1) {
-        const bm = await bitmap(gibs(BM, z, x, y));
-        g.drawImage(bm, 0, 0, 256, 256);
-        bm.close();
-      } else {
-        const { bm } = await sharedLoad(gibs(BM, pz, px, py), "image");
-        const s = bm.width / f;
-        g.imageSmoothingEnabled = true;
-        g.drawImage(bm, (x - px * f) * s, (y - py * f) * s, s, s, 0, 0, 256, 256);
-      }
-    }
-    return c;
+    return baseCanvas(z,x,y,c,g);
   }
 
   function buildGeometry(z, x, y, elev, ez) {
@@ -159,7 +192,7 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
         const k = j * (n + 1) + i;
         const h = Math.max(0, sample(u, w));
         heights[k] = h;
-        const r = 1 + 0.00008 + h / EARTH_M * EXAG * Math.min(1, Math.max(0.25, (z - 2) / 5));
+        const r = 1 + polarWeight(lat) * (0.00008 + h / EARTH_M * EXAG * Math.min(1, Math.max(0.25, (z - 2) / 5)));
         latLonToVec3(lat, lon, r, v);
         pos.set([v.x, v.y, v.z], k * 3);
         uv[k * 2] = (lon + 180) / 360;
@@ -238,7 +271,7 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
     t.state = "loading";
     const { z, x, y } = t;
     try {
-      const ez = Math.max(1, Math.min(z, z <= 6 ? z : z - 2));
+      const ez = Math.max(1, Math.min(z, quality > 0 ? (z <= 6 ? z : z - 2) : (z <= 8 ? z : z - 1)));
       const f = 2 ** (z - ez);
       const ex = Math.floor(x / f), ey = Math.floor(y / f);
       const [c, elev] = await Promise.all([
@@ -252,12 +285,14 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
       const built = buildGeometry(z, x, y, elev, ez);
       const tex = new THREE.CanvasTexture(c);
       tex.colorSpace = THREE.SRGBColorSpace;
-      tex.anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+      tex.anisotropy = Math.min(quality > 0 ? 4 : 16, renderer.capabilities.getMaxAnisotropy());
+      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      tex.magFilter = THREE.LinearFilter;
       const mat = new THREE.ShaderMaterial({
         uniforms: {
           ...earthMat.uniforms,
           uTile: { value: tex }, uTileNormal: { value: built.normalTex || flatNormal },
-          uFade: { value: 0 }, uHasRelief: { value: built.normalTex ? 1 : 0 },
+          uFade: { value: 0 }, uSharp: { value: quality > 0 ? 0.2 : 0.48 }, uHasRelief: { value: built.normalTex ? 1 : 0 },
         },
         vertexShader: vert, fragmentShader: frag,
         transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
@@ -328,38 +363,57 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
       for (const t of [...tiles.values()]) if (t.state !== "loading") t.retiring = true;
       return;
     }
-    // Choose level so a tile covers roughly a third of the visible height.
-    let z = Math.floor(Math.log2(16.0 / Math.max(alt, 0.0001)));
-    z = Math.max(2, Math.min(isPhone ? 11 : 12, z));
+    // Use higher-resolution imagery across the central part of the screen.
+    let z = Math.round(Math.log2(24.0 / Math.max(alt, 0.0001)));
+    const aspectBoost = camera.aspect > 1.8 ? 1 : 0;
+    z = Math.max(2, Math.min(isPhone ? 12 : 13, z + aspectBoost));
+    z = Math.max(2,z-[0,0,1,1][quality]);
     const points = [];
-    for (let j = 0; j <= 12; j++) for (let i = 0; i <= 12; i++) {
-      const p = intersect(-1.05 + i / 12 * 2.1, -1.05 + j / 12 * 2.1);
-      if (p) points.push(toLatLon(p));
+    const divisions=10;
+    for (let j = 0; j <= divisions; j++) for (let i = 0; i <= divisions; i++) {
+      const nx=-1.04+i/divisions*2.08,ny=-1.04+j/divisions*2.08;
+      const p = intersect(nx,ny);
+      if(p)points.push({ll:toLatLon(p),priority:Math.hypot(nx,ny)});
     }
-    points.push([view.lat, view.lon]);
+    points.push({ll:[view.lat,view.lon],priority:0});
+    points.sort((a,b)=>a.priority-b.priority);
+    const limit=Math.max(12,Math.round((isPhone?36:64)*(quality===0?1:quality===1?.7:quality===2?.55:.45)));
 
-    let chosen;
-    const limit = isPhone ? 24 : 40;
-    for (;;) {
-      chosen = new Map();
-      for (const [lat, lon] of points) {
-        if (Math.abs(lat) > 85) continue;
-        const [fx, fy] = lonLatToTile(lat, lon, z);
-        const x = wrap(Math.floor(fx), z), y = Math.max(0, Math.min(2 ** z - 1, Math.floor(fy)));
-        chosen.set(z + "/" + x + "/" + y, { z, x, y });
+    let chosen=new Map();
+    for(const point of points) {
+      const [lat,lon]=point.ll;
+      if(polarWeight(lat)<=0)continue;
+      // Peripheral views need less detail than the centre.
+      let tz=z;
+      if(point.priority>1.05)tz=Math.max(2,z-1);
+      if(point.priority>1.3)tz=Math.max(2,z-2);
+      for (;;) {
+        const [fx,fy]=lonLatToTile(lat,lon,tz);
+        const x=wrap(Math.floor(fx),tz),y=Math.max(0,Math.min(2**tz-1,Math.floor(fy)));
+        const key=tz+"/"+x+"/"+y;
+        if(chosen.has(key))break;
+        let covered=false;
+        for(const c of chosen.values()) {
+          if(c.z<tz) {
+            const f=2**(tz-c.z);
+            if(Math.floor(x/f)===c.x&&Math.floor(y/f)===c.y){covered=true;break;}
+          }
+        }
+        if(covered)break;
+        if(chosen.size<limit || tz<=2){chosen.set(key,{z:tz,x,y});break;}
+        tz--;
       }
-      if (chosen.size <= limit || z <= 2) break;
-      z--;
     }
-    const list = [];
-    const seen = new Set();
-    // Coarser parent level gives an immediate, continuous base.
-    if (z > 2) {
-      for (const t of chosen.values()) {
-        const pz = z - 1, px = Math.floor(t.x / 2), py = Math.floor(t.y / 2);
-        const k = pz + "/" + px + "/" + py;
-        if (!seen.has(k)) { seen.add(k); list.push({ z: pz, x: px, y: py }); }
-      }
+    const list=[];
+    const seen=new Set();
+    // A coarser parent provides a continuous surface while finer tiles load.
+    for(const t of chosen.values()) {
+      if(t.z<=2)continue;
+      const drop=quality>0?2:1;
+      const pz=Math.max(2,t.z-drop),f=2**(t.z-pz);
+      const px=Math.floor(t.x/f),py=Math.floor(t.y/f);
+      const k=pz+"/"+px+"/"+py;
+      if(!chosen.has(k)&&!seen.has(k)){seen.add(k);list.push({z:pz,x:px,y:py});}
     }
     const center = lonLatToTile(view.lat, view.lon, z);
     const fine = [...chosen.values()].sort((a, b) => Math.hypot(a.x + .5 - center[0], a.y + .5 - center[1]) - Math.hypot(b.x + .5 - center[0], b.y + .5 - center[1]));
@@ -386,6 +440,7 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
 
   function update(dt, view) {
     clock += dt;
+    refreshHeightLevels();
     const key = view.lat.toFixed(5) + "," + view.lon.toFixed(5) + "," + view.dist.toFixed(5);
     if (key !== lastKey && (clock - (update.last || -1) > 0.12 || !lastKey)) {
       lastKey = key;
@@ -417,28 +472,42 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
     group.visible = view.dist - 1 <= 2.6 || group.children.length > 0;
   }
 
-  function heightAt(lat, lon) {
+   function heightAt(lat, lon) {
     let best = null;
-    for (const t of tiles.values()) {
-      if (t.state !== "ready" || t.fade < 0.05) continue;
-      if (best && best.z >= t.z) continue;
-      const [fx, fy] = lonLatToTile(lat, lon, t.z);
-      const x = wrap(Math.floor(fx), t.z);
-      if (x === t.x && Math.floor(fy) === t.y) best = t;
+    if(!tiles.size)return {h:0,z:0};
+    const la=Math.max(-85.0511,Math.min(85.0511,lat));
+    const u0=(lon+180)/360;
+    const v0=(1-Math.asinh(Math.tan(la*D))/Math.PI)/2;
+    for(const z of heightLevels) {
+      const n=2**z;
+      const x=wrap(Math.floor(u0*n),z),y=Math.floor(v0*n);
+      const t=tiles.get(z+"/"+x+"/"+y);
+      if(t&&t.state==="ready"&&t.fade>=.05){best=t;break;}
     }
-    if (!best) return 0;
+    if (!best) return {h:0,z:0};
     const [fx, fy] = lonLatToTile(lat, lon, best.z);
-    const u = fx - Math.floor(fx), w = fy - Math.floor(fy);
-    const i = Math.round(u * seg), j = Math.round(w * seg);
-    return best.heights[j * (seg + 1) + i];
+    const u = (fx - Math.floor(fx)) * seg, w = (fy - Math.floor(fy)) * seg;
+    const i = Math.min(seg-1,Math.floor(u)), j = Math.min(seg-1,Math.floor(w));
+    const tx=u-i, ty=w-j, H=best.heights, row=seg+1;
+    const h00=H[j*row+i], h10=H[j*row+i+1], h01=H[(j+1)*row+i], h11=H[(j+1)*row+i+1];
+    const h=(h00*(1-tx)+h10*tx)*(1-ty)+(h01*(1-tx)+h11*tx)*ty;
+    return {h,z:best.z};
   }
 
-  function displacement(lat, lon, view) {
-    return heightAt(lat, lon) / EARTH_M * EXAG;
+  function displacement(lat, lon) {
+    const {h,z}=heightAt(lat,lon);
+    if(!z)return 0;
+    return polarWeight(lat) * (0.00008 + h / EARTH_M * EXAG * Math.min(1, Math.max(0.25, (z - 2) / 5)));
+  }
+
+  function setQuality(q) {
+    quality=q;
+    lastKey="";
+    update.last=-1;
   }
 
   return {
-    update, heightAt, displacement, group,
+    update, heightAt, displacement, group, setQuality,
     stats: () => {
       const arr = [...tiles.values()];
       return { tiles: arr.length, ready: arr.filter((t) => t.state === "ready").length, visible: arr.filter((t) => t.mesh && t.mesh.visible).length, relief: arr.filter((t) => t.normal).length, maxZoom: Math.max(0, ...arr.filter((t) => t.state === "ready" && !t.retiring).map((t) => t.z)), failures, loaded, active };

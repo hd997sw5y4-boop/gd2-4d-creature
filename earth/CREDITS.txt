@@ -13,12 +13,14 @@ Live weather
 
 Live news
 - Headlines and links from public RSS feeds: BBC News, BBC Sport, NPR, The New York Times, Al Jazeera, France 24, DW, CBS News, NBC News, ESPN, TechCrunch, The Verge, Ars Technica, ScienceDaily.
+- Additional public RSS feeds: Sky News, Euronews, ABC News, CBC, ABC Australia, South China Morning Post, Times of India, The Japan Times, Africanews, MercoPress, Buenos Aires Times, Los Angeles Times, Texas Tribune, SFGATE, Seattle Times, Honolulu Civil Beat, Colorado Public Radio, Chicago Sun-Times, NASA, Space.com, New Scientist.
+- Additional multilingual headlines and locations: The GDELT Project (https://www.gdeltproject.org).
 - Headlines remain the property of their publishers and link back to the original stories.
 - Locations: places named in each headline, geocoded with the GeoNames gazetteer (CC BY 4.0, https://www.geonames.org).
 
 Rendering
 - Three.js, MIT license.
-- Country outlines: Natural Earth, 1:50m admin 0 countries (public domain, https://www.naturalearthdata.com).
+- Country outlines: Natural Earth (public domain, https://www.naturalearthdata.com).
 
 Detailed surface
 - Streaming imagery: NASA GIBS, Blue Marble and Landsat WELD (public domain).
@@ -34,3 +36,4 @@ Optional live layers
 - Air quality and wind: Open-Meteo (CC BY 4.0).
 - Regional ships and Finnish webcams: Fintraffic / Digitraffic (CC BY 4.0).
 - Singapore webcams: Land Transport Authority, via data.gov.sg.
+- US road cameras: Caltrans (California, CC BY 4.0), WSDOT (Washington), Iowa DOT (CC0), City of Austin (Texas, public domain), Kentucky Transportation Cabinet.

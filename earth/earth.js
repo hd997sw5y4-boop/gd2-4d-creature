@@ -1,8 +1,9 @@
 
 import * as THREE from "three";
 import { createDetail } from "./detail.js";
-import { createStand } from "./stand.js";
 import { createLayers } from "./layers.js";
+import { createClusterLayer } from "./cluster.js";
+import { createBorderMesh, updateBorderOther } from "./highlight.js";
 
 const $ = (id) => document.getElementById(id);
 const DEG = Math.PI / 180;
@@ -53,7 +54,12 @@ const camera = new THREE.PerspectiveCamera(38, window.innerWidth / window.innerH
   const g = new THREE.BufferGeometry();
   g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
   g.setAttribute("color", new THREE.BufferAttribute(col, 3));
-  const m = new THREE.PointsMaterial({ size: 0.22, vertexColors: true, sizeAttenuation: true, transparent: true, opacity: 0.9, depthWrite: false });
+  const starCanvas=document.createElement("canvas");starCanvas.width=starCanvas.height=32;
+  const starCtx=starCanvas.getContext("2d");
+  const starGradient=starCtx.createRadialGradient(16,16,0,16,16,16);
+  starGradient.addColorStop(0,"rgba(255,255,255,1)");starGradient.addColorStop(.35,"rgba(255,255,255,.8)");starGradient.addColorStop(1,"rgba(255,255,255,0)");
+  starCtx.fillStyle=starGradient;starCtx.fillRect(0,0,32,32);
+  const m = new THREE.PointsMaterial({ size: 0.22, map:new THREE.CanvasTexture(starCanvas), vertexColors: true, sizeAttenuation: true, transparent: true, opacity: 0.9, depthWrite: false });
   scene.add(new THREE.Points(g, m));
 }
 
@@ -63,7 +69,8 @@ const texPath = (n) => "/earth/tex/" + n + (hi ? "" : "-2k") + ".webp";
 function loadTex(url, srgb) {
   return new Promise((resolve, reject) => loader.load(url, (t) => {
     t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-    t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+    t.anisotropy = Math.min(16, renderer.capabilities.getMaxAnisotropy());
+    t.wrapS = THREE.RepeatWrapping;
     resolve(t);
   }, undefined, reject));
 }
@@ -94,25 +101,28 @@ const earthMat = new THREE.ShaderMaterial({
   uniforms: earthUniforms,
   vertexShader: VERT,
   fragmentShader: [
+    "varying vec2 vUv; varying vec3 vN; varying vec3 vW;",
     "  uniform sampler2D uDay, uNight, uSpec, uNormal, uCloudShadow;",
     "  uniform vec3 uSun, uCamPos;",
     "  uniform float uShadowStrength, uCloudAngle, uTime;",
+    "  vec2 globeGrad(vec2 d){ d.x-=floor(d.x+0.5); float p=smoothstep(0.88,0.99,abs(vUv.y*2.0-1.0)); d.x=mix(d.x,clamp(d.x,-0.004,0.004),p); return d; }",
+    "  vec3 baseDay(vec2 uv){ vec3 c=texture2DGradEXT(uDay,uv,globeGrad(dFdx(uv)),globeGrad(dFdy(uv))).rgb; float polar=smoothstep(0.94,0.997,abs(uv.y*2.0-1.0)); if(polar>0.0){ vec3 avg=vec3(0.0); float py=uv.y>0.5?0.998:0.002; for(int i=0;i<8;i++){avg+=texture2D(uDay,vec2(float(i)/8.0,py)).rgb;} c=mix(c,avg/8.0,polar*polar); } return c; }",
     "  float hash(vec3 p){ p=fract(p*0.3183099+vec3(0.1,0.2,0.3)); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }",
-    "varying vec2 vUv; varying vec3 vN; varying vec3 vW;",
     "void main() {",
     "  vec3 N = normalize(vN);",
     "  vec3 V = normalize(uCamPos - vW);",
     "  vec3 L = normalize(uSun);",
-    "  vec3 nTex = texture2D(uNormal, vUv).xyz * 2.0 - 1.0;",
+    "  vec3 nTex = texture2D(uNormal, vUv).xyz * 2.0 - 1.0; nTex.xy *= 1.0-smoothstep(0.90,0.985,abs(vUv.y*2.0-1.0));",
     "  vec3 dp1 = dFdx(vW), dp2 = dFdy(vW);",
     "  vec2 duv1 = dFdx(vUv), duv2 = dFdy(vUv);",
+    "  duv1 = globeGrad(duv1); duv2 = globeGrad(duv2);",
     "  vec3 T = normalize(dp1 * duv2.y - dp2 * duv1.y + vec3(1e-6));",
     "  vec3 B = normalize(-dp1 * duv2.x + dp2 * duv1.x + vec3(1e-6));",
     "  vec3 E = normalize(cross(vec3(0.0,1.0,0.0), N) + vec3(1e-5,0.0,0.0));",
     "  vec3 Nn = normalize(cross(N, E));",
     "  vec3 Nr = normalize(N + (T * nTex.x + B * nTex.y) * 0.45);",
     "  float dayMix = smoothstep(-0.12, 0.22, dot(N, L));",
-    "  vec3 day = texture2D(uDay, vUv).rgb;",
+    "  vec3 day = baseDay(vUv);",
     "  vec3 night = texture2D(uNight, vUv).rgb;",
     "  float ocean = texture2D(uSpec, vUv).r;",
     "  float diff = clamp(dot(Nr, L), 0.0, 1.0);",
@@ -126,14 +136,14 @@ const earthMat = new THREE.ShaderMaterial({
     "  cs += texture2D(uCloudShadow,cuv+vec2(-0.002,0.002)).a*0.15;",
     "  cs += texture2D(uCloudShadow,cuv+vec2(0.002,-0.002)).a*0.15;",
     "  cs += texture2D(uCloudShadow,cuv+vec2(-0.002,-0.002)).a*0.15;",
-    "  float shadow = 1.0 - cs * 0.55 * uShadowStrength;",
+    "  float shadow = 1.0 - cs * 0.55 * uShadowStrength * (1.0-smoothstep(0.72,0.88,abs(N.y)));",
     "  vec3 col = day * (0.05 + 1.0 * pow(diff, 0.8) * shadow);",
     "  vec3 H = normalize(L + V);",
     "  float spec = pow(max(dot(N, H), 0.0), 220.0) * 1.3 + pow(max(dot(N, H), 0.0), 45.0) * 0.10;",
     "  float gScale = mix(5000.0, 650.0, smoothstep(1.3, 4.0, length(uCamPos)));",
     "  vec3 gcell = floor(N*gScale); vec3 gf=fract(N*gScale)-0.5; float gh = hash(gcell);",
     "  float twinkle = pow(max(0.0, sin(uTime * (1.2 + gh * 2.0) + gh * 90.0)), 6.0);",
-    "  float glint = step(0.80, gh) * twinkle * (1.0-smoothstep(0.1,0.5,length(gf))) * pow(max(dot(N,H),0.0), 55.0) * 0.8;",
+    "  float glint = (1.0-smoothstep(0.35,1.0,length(fwidth(N*gScale)))) * step(0.80, gh) * twinkle * (1.0-smoothstep(0.1,0.5,length(gf))) * pow(max(dot(N,H),0.0), 55.0) * 0.8;",
     "  col += vec3(1.0, 0.96, 0.88) * (spec + glint) * ocean * shadow * smoothstep(0.0, 0.2, dot(N, L));",
     "  vec3 nightCol = day * 0.03 + vec3(0.003, 0.005, 0.012) + night * vec3(1.0, 0.84, 0.58) * 4.0;",
     "  float closeNight = 1.0 - smoothstep(1.04, 1.5, length(uCamPos));",
@@ -149,8 +159,12 @@ const earthMat = new THREE.ShaderMaterial({
     "  #include <colorspace_fragment>",
     "}"].join("\n"),
 });
-const earth = new THREE.Mesh(new THREE.SphereGeometry(1, isPhone ? 128 : 192, isPhone ? 96 : 128), earthMat);
-scene.add(earth);
+const earth = new THREE.Mesh(new THREE.SphereGeometry(1, isPhone ? 160 : 256, isPhone ? 120 : 160), earthMat);
+// The surface, terrain, and every marker share one globe transform.
+const globe = new THREE.Group();
+globe.name = "globe";
+scene.add(globe);
+globe.add(earth);
 
 const cloudUniforms = { uCloud: { value: null }, uSun: { value: sunDir }, uCamPos: { value: new THREE.Vector3() }, uOpacity: { value: 0 } };
 const cloudMat = new THREE.ShaderMaterial({
@@ -160,7 +174,7 @@ const cloudMat = new THREE.ShaderMaterial({
     "uniform sampler2D uCloud; uniform vec3 uSun, uCamPos; uniform float uOpacity;",
     "varying vec2 vUv; varying vec3 vN; varying vec3 vW;",
     "void main() {",
-    "  vec4 c = texture2D(uCloud, vUv);",
+    "  vec4 c = texture2D(uCloud, vUv); c.a *= 1.0-smoothstep(0.72,0.88,abs(vUv.y*2.0-1.0));",
     "  vec3 N = normalize(vN);",
     "  vec3 V = normalize(uCamPos - vW);",
     "  float ndl = dot(N, normalize(uSun));",
@@ -175,7 +189,7 @@ const cloudMat = new THREE.ShaderMaterial({
 });
 const clouds = new THREE.Mesh(new THREE.SphereGeometry(1.012, isPhone ? 96 : 160, isPhone ? 64 : 96), cloudMat);
 clouds.visible = false;
-scene.add(clouds);
+globe.add(clouds);
 
 const atmMat = new THREE.ShaderMaterial({
   uniforms: { uSun: { value: sunDir } }, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
@@ -194,7 +208,7 @@ const atmMat = new THREE.ShaderMaterial({
     "}"].join("\n"),
 });
 const atmosphere = new THREE.Mesh(new THREE.SphereGeometry(1.012, 128, 96), atmMat);
-scene.add(atmosphere);
+globe.add(atmosphere);
 const haloMat = new THREE.ShaderMaterial({
  uniforms: { uSun: { value: sunDir }, uFade: { value: 1 } },
  transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.BackSide,
@@ -202,7 +216,7 @@ const haloMat = new THREE.ShaderMaterial({
  fragmentShader: "uniform vec3 uSun; uniform float uFade; varying vec3 vN; varying vec3 vW;\nvoid main(){\n vec3 rd=normalize(vW-cameraPosition);\n vec3 closest=cameraPosition-rd*dot(cameraPosition,rd);\n float r=length(closest);\n float a=exp(-max(r-1.0,0.0)*32.0)*(1.0-smoothstep(1.07,1.13,r));\n float lit=smoothstep(-0.35,0.35,dot(normalize(closest),normalize(uSun)));\n vec3 c=mix(vec3(0.08,0.18,0.5),vec3(0.28,0.60,1.0),lit);\n a*=uFade*(0.25+0.75*lit)*0.85;\n gl_FragColor=vec4(c*a,a);\n}"
 });
 const halo = new THREE.Mesh(new THREE.SphereGeometry(1.13, 96, 64), haloMat);
-scene.add(halo);
+globe.add(halo);
 
 const glassMat = new THREE.ShaderMaterial({
   uniforms: { uFade: { value: 1 } },
@@ -223,18 +237,21 @@ const glassMat = new THREE.ShaderMaterial({
     "}"].join("\n"),
 });
 const glass = new THREE.Mesh(new THREE.SphereGeometry(1.03, 96, 64), glassMat);
-scene.add(glass);
+globe.add(glass);
 
 // ---------- markers ----------
-const markerUniforms = { uTime: { value: 0 }, uPixelRatio: { value: renderer.getPixelRatio() }, uCamDist: { value: 3 } };
+const markerUniforms = { uTime: { value: 0 }, uPixelRatio: { value: renderer.getPixelRatio() }, uCamDist: { value: 3 }, uCamera: { value: new THREE.Vector3() } };
 const markerMat = new THREE.ShaderMaterial({
-  uniforms: markerUniforms, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+  uniforms: markerUniforms, transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
   vertexShader: [
     "attribute vec3 aColor; attribute float aSize; attribute float aPhase; attribute float aVis;",
-    "uniform float uTime, uPixelRatio, uCamDist;",
+    "uniform float uTime, uPixelRatio, uCamDist; uniform vec3 uCamera;",
     "varying vec3 vColor; varying float vPhase; varying float vVis;",
     "void main() {",
-    "  vColor = aColor; vPhase = aPhase; vVis = aVis;",
+    "  vColor = aColor; vPhase = aPhase;",
+    "  vec3 wp = (modelMatrix * vec4(position, 1.0)).xyz;",
+    "  float facing = dot(wp, uCamera - wp);",
+    "  vVis = facing > 0.0 ? aVis : 0.0;",
     "  vec4 mv = modelViewMatrix * vec4(position, 1.0);",
     "  float zoom = clamp(3.0 / uCamDist, 0.6, 2.0);",
     "  gl_PointSize = aSize * zoom * mix(0.5, 1.0, smoothstep(1.05, 1.8, uCamDist)) * uPixelRatio * (0.92 + 0.08 * sin(uTime * 2.0 + aPhase));",
@@ -264,7 +281,7 @@ let filter = "all";
 let newsError = false;
 
 function buildMarkers() {
-  if (markerPoints) { scene.remove(markerPoints); markerPoints.geometry.dispose(); }
+  if (markerPoints) { globe.remove(markerPoints); markerPoints.geometry.dispose(); }
   const map = new Map();
   clusters = [];
   for (const s of stories) {
@@ -277,7 +294,7 @@ function buildMarkers() {
   const pos = new Float32Array(n * 3), col = new Float32Array(n * 3), size = new Float32Array(n), phase = new Float32Array(n), vis = new Float32Array(n);
   const v = new THREE.Vector3();
   clusters.forEach((c, i) => {
-    latLonToVec3(c.lat, c.lon, 1.018, v);
+    latLonToVec3(c.lat, c.lon, 1 + detailHeight(c.lat, c.lon), v);
     pos.set([v.x, v.y, v.z], i * 3);
     c.dir = v.clone().normalize();
     phase[i] = Math.random();
@@ -290,7 +307,7 @@ function buildMarkers() {
   g.setAttribute("aVis", new THREE.BufferAttribute(vis, 1));
   markerPoints = new THREE.Points(g, markerMat);
   markerPoints.frustumCulled = false;
-  scene.add(markerPoints);
+  globe.add(markerPoints);
   applyFilter();
 }
 
@@ -315,9 +332,56 @@ function applyFilter() {
     });
     col.needsUpdate = size.needsUpdate = vis.needsUpdate = true;
   }
-  if (markerPoints) markerPoints.visible = newsOn;
+  if (markerPoints) markerPoints.visible = false;
+  prepareNewsEntries();
   buildTicker();
   updateNewsStatus();
+}
+
+let newsClusters = null;
+let newsEntries = [];
+let clusterDirty = true;
+let clusterAccum = 0;
+const clusterLast = new THREE.Matrix4();
+
+function prepareNewsEntries() {
+  newsEntries=[];
+  for(const c of clusters) {
+    const items=c.items.filter(matchesFilter);
+    if(!items.length)continue;
+    const lead=items[0];
+    const color=new THREE.Color(CAT_COLORS[filter==="all"?lead.category:filter]||"#ffffff");
+    newsEntries.push({lat:c.lat,lon:c.lon,dir:c.dir,place:c.place,items,color});
+  }
+  clusterDirty=true;
+}
+
+function updateNewsClusters(dt,force=false) {
+  if(!newsClusters)newsClusters=createClusterLayer({parent:globe,camera,renderer,heightAt:detailHeight});
+  newsClusters.setTime(elapsed);
+  clusterAccum+=dt;
+  camera.updateMatrixWorld();
+  const changed=!clusterLast.equals(camera.matrixWorld);
+  if(!force&&!clusterDirty&&clusterAccum<.12) {
+    if(newsOn) {
+      // Keep every displayed point exactly on the terrain between clustering passes.
+      const g=newsClusters.points.geometry.attributes;
+      newsClusters.current.forEach((c,i)=>{
+        const r=surfaceRadius(c.lat,c.lon);
+        g.position.setXYZ(i,c.dir.x*r,c.dir.y*r,c.dir.z*r);
+      });
+      g.position.needsUpdate=true;
+    }
+    return;
+  }
+  clusterAccum=0;
+  clusterDirty=false;
+  clusterLast.copy(camera.matrixWorld);
+  const near=1-THREE.MathUtils.smoothstep(view.dist,1.05,2.8);
+  const far=THREE.MathUtils.smoothstep(view.dist,5,12);
+  const mobile=window.innerWidth<720;
+  const radius=((mobile?46:58)*(1-near)+25*near)+far*10;
+  newsClusters.update(newsEntries,radius,newsOn,mobile?.9:1);
 }
 
 // ---------- camera ----------
@@ -333,20 +397,18 @@ function fitHomeDist() {
   const aspect = window.innerWidth / window.innerHeight;
   const halfFov = (camera.fov * DEG) / 2;
   const need = 1.25 / Math.sin(Math.atan(Math.tan(halfFov) * Math.min(aspect, 1)));
-  if (aspect >= 1) return Math.max(5.35, need * 1.40);
-  return Math.max(3.1, need * 1.03);
+  return Math.max(3.1, need);
 }
 
 let detail = null;
 let layers = null;
-let stand = null;
 let newsOn = true;
-function overlayRadius(original) {
-  const alt = Math.max(0.001, view.dist - 1);
-  return 1 + Math.min(original - 1, alt * 0.35);
+function surfaceRadius(lat, lon) {
+  return 1 + detailHeight(lat, lon);
 }
+
 function detailHeight(lat, lon) {
-  if (!detail || view.dist > 1.15) return 0;
+  if (!detail) return 0;
   return detail.displacement(lat, lon);
 }
 function updateCamera() {
@@ -433,22 +495,20 @@ $("btn-in").addEventListener("click", () => { goal.dist = zoomBy(goal.dist, 1 / 
 $("btn-out").addEventListener("click", () => { goal.dist = zoomBy(goal.dist, 1.8); lastInteract = performance.now() / 1000; });
 
 const tmpV = new THREE.Vector3();
+const countryDir = new THREE.Vector3();
+function surfaceLatLon(v) {
+  const lat = Math.asin(Math.max(-1,Math.min(1,v.y))) / DEG;
+  let lon = Math.atan2(v.z,-v.x)/DEG - 180;
+  lon = ((lon+540)%360)-180;
+  return [lat,lon];
+}
 function handleTap(x, y) {
   if (layers && layers.handleTap(x, y)) { hideCard(); return; }
   if (layers) layers.hideCard();
   if (!markerPoints || !newsOn) { hideCard(); return; }
-  let best = -1, bestD = 28;
-  for (let i = 0; i < clusters.length; i++) {
-    const c = clusters[i];
-    if (!c.visible) continue;
-    tmpV.copy(c.dir);
-    if (tmpV.dot(camera.position) < 1.02) continue;
-    tmpV.multiplyScalar(overlayRadius(1.018) + detailHeight(c.lat,c.lon)).project(camera);
-    const sx = (tmpV.x * 0.5 + 0.5) * window.innerWidth, sy = (-tmpV.y * 0.5 + 0.5) * window.innerHeight;
-    const d = Math.hypot(sx - x, sy - y);
-    if (d < bestD) { bestD = d; best = i; }
-  }
-  if (best >= 0) openCluster(clusters[best]);
+  updateNewsClusters(0,true);
+  const hit=newsClusters.hit(x,y);
+  if(hit)openCluster(hit.cluster);
   else hideCard();
 }
 
@@ -483,7 +543,7 @@ function fillCard(s, siblings) {
     label.className = "card-sub";
     label.textContent = others.length + " more stor" + (others.length === 1 ? "y" : "ies") + " here";
     more.appendChild(label);
-    for (const o of others.slice(0, 8)) {
+    for (const o of others) {
       const b = document.createElement("button");
       const headline = document.createElement("span");
       headline.className = "card-more-title";
@@ -512,7 +572,9 @@ function openCluster(c) {
   const items = c.items.filter(matchesFilter);
   if (!items.length) return;
   fillCard(items[0], items);
-  flyTo(c.lat, c.lon, Math.min(view.dist, 2.3));
+  let target=Math.min(view.dist,2.3);
+  if(c.places>1)target=Math.max(MIN_D,1+(view.dist-1)/3.5);
+  flyTo(c.lat,c.lon,target);
 }
 function hideCard() { card.hidden = true; }
 $("card-close").addEventListener("click", hideCard);
@@ -575,20 +637,22 @@ $("btn-info").addEventListener("click", () => { $("info").hidden = false; });
 $("info-close").addEventListener("click", () => { $("info").hidden = true; });
 $("info").addEventListener("click", (e) => { if (e.target === $("info")) $("info").hidden = true; });
 
-let weatherOn = true;
+let weatherOn = false;
 let weatherFade = 0;
 $("btn-weather").addEventListener("click", () => {
-  weatherOn = !weatherOn;
-  $("btn-weather").setAttribute("aria-pressed", String(weatherOn));
-  if (layers) layers.syncWeather();
+  if(layers)layers.setEnabled("weather",!weatherOn);
 });
 
 // ---------- news ----------
+let newsController=null,weatherController=null,newsLast=0,weatherLast=0;
 async function loadNews() {
+  if(!newsOn||document.hidden||newsController)return;
+  const controller=new AbortController();newsController=controller;newsLast=Date.now();
   try {
-    const r = await fetch("/api/news", { cache: "no-store" });
+    const r = await fetch("/api/news", { cache: "no-store",signal:AbortSignal.any ? AbortSignal.any([controller.signal,AbortSignal.timeout(20000)]) : controller.signal });
     const d = await r.json();
     if (!r.ok || !Array.isArray(d.stories) || d.stories.length === 0) throw new Error(d.error || "no stories");
+    if(controller.signal.aborted||!newsOn||document.hidden){newsLast=0;return;}
     stories = d.stories;
     assignCountries();
     newsUpdated = d.updated;
@@ -599,10 +663,11 @@ async function loadNews() {
     if (!$("country-picker").hidden && countries.length) renderCountryList();
     $("live-pill").classList.remove("off");
   } catch (err) {
+    if(controller.signal.aborted){newsLast=0;return;}
     newsError = true;
     $("live-pill").classList.add("off");
     if (!stories.length) { $("news-status").textContent = "Live news unavailable right now. Retrying…"; buildTicker(); }
-  }
+  } finally {if(newsController===controller)newsController=null;}
 }
 
 // ---------- weather ----------
@@ -610,9 +675,14 @@ const GIBS = "https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=
 function loadImage(url) {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    const signal=url.startsWith(GIBS)?weatherController?.signal:null;
+    if(signal?.aborted){reject(new Error("aborted"));return;}
     img.crossOrigin = "anonymous";
-    img.onload = () => resolve(img);
-    img.onerror = () => reject(new Error("image failed"));
+    const abort=()=>{img.src="";reject(new Error("aborted"));};
+    const done=()=>signal?.removeEventListener("abort",abort);
+    img.onload = () => {done();resolve(img);};
+    img.onerror = () => {done();reject(new Error("image failed"));};
+    signal?.addEventListener("abort",abort,{once:true});
     img.src = url;
   });
 }
@@ -630,20 +700,23 @@ async function getBaseSmall() {
   return baseSmall;
 }
 
-async function loadWeather() {
+async function loadWeather(signal) {
   const status = $("weather-status");
   let viirs = null, viirsDay = null;
   for (const off of [1, 2, 3]) {
+    if(signal.aborted)return;
     const day = isoDay(off);
     try { viirs = await loadImage(GIBS + "LAYERS=VIIRS_NOAA20_CorrectedReflectance_TrueColor&FORMAT=image/jpeg&TIME=" + day); viirsDay = day; break; } catch {}
   }
   let imerg = null, imergTime = null;
   for (const offH of [8, 12, 18, 24, 30]) {
+    if(signal.aborted)return;
     const t = new Date(Date.now() - offH * 3600e3);
     t.setUTCMinutes(0, 0, 0);
     const iso = t.toISOString().slice(0, 19) + "Z";
     try { imerg = await loadImage(GIBS + "LAYERS=IMERG_Precipitation_Rate_30min&FORMAT=image/png&TIME=" + iso); imergTime = t; break; } catch {}
   }
+  if(signal.aborted)return;
   if (!viirs && !imerg) { status.textContent = "Live satellite weather unavailable right now"; return; }
   const W = 2048, H = 1024;
   const cv = document.createElement("canvas");
@@ -654,6 +727,7 @@ async function loadWeather() {
   for (let j = 0; j < o.length; j += 4) { o[j] = 255; o[j + 1] = 255; o[j + 2] = 255; o[j + 3] = 0; }
   if (viirs) {
     const base = await getBaseSmall();
+    if(signal.aborted)return;
     ctx.drawImage(viirs, 0, 0, W, H);
     const v = ctx.getImageData(0, 0, W, H).data;
     for (let i = 0; i < W * H; i++) {
@@ -708,6 +782,22 @@ async function loadWeather() {
   window.__earthWeather = { viirsDay, imerg: !!imerg };
 }
 
+
+async function refreshWeather() {
+  if(!weatherOn||document.hidden||weatherController)return;
+  const controller=new AbortController();
+  weatherController=controller;weatherLast=Date.now();
+  $("weather-status").textContent="Loading live satellite weather…";
+  try {await loadWeather(controller.signal);}
+  catch {
+    if(controller.signal.aborted)weatherLast=0;
+    else $("weather-status").textContent="Live satellite weather unavailable right now";
+  } finally {
+    if(controller.signal.aborted)weatherLast=0;
+    weatherController=null;
+    if(!weatherOn)$("weather-status").textContent="Weather is off";
+  }
+}
 
 // ---------- country picker ----------
 let countries = [];
@@ -783,6 +873,11 @@ function updateNewsStatus() {
     $("news-status").textContent = n + " live " + topic + (n === 1 ? "story" : "stories") + " in " + selectedCountry.name + time;
     if (!n && newsUpdated) { empty.textContent = emptyCountryMessage(); empty.hidden = false; }
   }
+  const selectedHeading=document.getElementById("header-country");
+  if(selectedHeading) {
+    selectedHeading.textContent=selectedCountry?flagEmoji(selectedCountry.code)+" "+selectedCountry.name:"";
+    selectedHeading.hidden=!selectedCountry;
+  }
   const label = $("country-label");
   label.textContent = selectedCountry ? flagEmoji(selectedCountry.code) + " " + selectedCountry.name : "📍 Country";
   $("btn-country").classList.toggle("active", !!selectedCountry);
@@ -799,7 +894,7 @@ function countryDistance(c) {
 
 function clearCountryHighlight() {
   if (!countryHighlight) return;
-  scene.remove(countryHighlight);
+  globe.remove(countryHighlight);
   countryHighlight.traverse((o) => { if (o.geometry) o.geometry.dispose(); if (o.material) o.material.dispose(); });
   countryHighlight = null;
   countryGlow = null;
@@ -812,25 +907,22 @@ function showCountryHighlight(c) {
   const a = new THREE.Vector3(), b = new THREE.Vector3(), p = new THREE.Vector3(), prev = new THREE.Vector3();
   for (const ring of c.rings || []) {
     for (let i = 0; i + 3 < ring.length; i += 2) {
-      latLonToVec3(ring[i], ring[i + 1], 1.02, a);
-      latLonToVec3(ring[i + 2], ring[i + 3], 1.02, b);
+      latLonToVec3(ring[i], ring[i + 1], 1, a);
+      latLonToVec3(ring[i + 2], ring[i + 3], 1, b);
       const angle = a.angleTo(b);
       if (angle > 0.6) continue;
       const steps = Math.max(1, Math.ceil(angle / 0.025));
       prev.copy(a);
       for (let j = 1; j <= steps; j++) {
-        p.copy(a).lerp(b, j / steps).setLength(1.02);
+        p.copy(a).lerp(b, j / steps).setLength(1);
         seg.push(prev.x, prev.y, prev.z, p.x, p.y, p.z);
         prev.copy(p);
       }
     }
   }
   if (seg.length) {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.Float32BufferAttribute(seg, 3));
-    const m = new THREE.LineBasicMaterial({ color: 0x7fe7ff, transparent: true, opacity: 0.95, depthWrite: false });
-    const lines = new THREE.LineSegments(g, m);
-    lines.renderOrder = 5;
+    const lines=createBorderMesh(seg,{color:[0.498,0.906,1.0],opacity:.95,width:1.5});
+    lines.renderOrder=5;
     group.add(lines);
   }
   // soft glowing disc over the country
@@ -838,16 +930,16 @@ function showCountryHighlight(c) {
   const center = latLonToVec3(c.lat, c.lon, 1);
   const glowMat = new THREE.ShaderMaterial({
     uniforms: { uCenter: { value: center }, uRadius: { value: radius }, uTime: { value: 0 } },
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    vertexShader: "varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
-    fragmentShader: "uniform vec3 uCenter; uniform float uRadius; uniform float uTime; varying vec3 vP; void main(){ float d = acos(clamp(dot(normalize(vP),uCenter),-1.0,1.0)) / uRadius; if(d>1.0) discard; float a = (1.0-d)*(1.0-d)*(0.28+0.06*sin(uTime*1.6)); gl_FragColor=vec4(vec3(0.25,0.75,1.0)*a,a); }",
+    transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending,
+    vertexShader: "varying vec3 vP; varying float vFacing; void main(){ vP = normalize(position); vec4 w=modelMatrix*vec4(position,1.0); vFacing=dot(normalize(w.xyz),cameraPosition-w.xyz); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
+    fragmentShader: "varying float vFacing; uniform vec3 uCenter; uniform float uRadius; uniform float uTime; varying vec3 vP; void main(){ float d = acos(clamp(dot(normalize(vP),uCenter),-1.0,1.0)) / uRadius; if(d>1.0 || vFacing<=0.0) discard; float a = (1.0-d)*(1.0-d)*(0.28+0.06*sin(uTime*1.6)); gl_FragColor=vec4(vec3(0.25,0.75,1.0)*a,a); }",
   });
-  const glow = new THREE.Mesh(new THREE.SphereGeometry(1.019, 96, 64), glowMat);
+  const glow = new THREE.Mesh(new THREE.SphereGeometry(1, 96, 64), glowMat);
   glow.renderOrder = 4;
   group.add(glow);
   countryGlow = glow;
   countryHighlight = group;
-  scene.add(group);
+  globe.add(group);
 }
 
 function selectCountry(code) {
@@ -994,32 +1086,43 @@ async function init() {
     earthUniforms.uSpec.value = spec;
     earthUniforms.uNormal.value = normal;
   } catch (e) { console.error("texture load failed", e); }
-  detail = createDetail({ scene, camera, renderer, earthMat, isPhone, latLonToVec3 });
-  stand = createStand({ scene, camera, renderer, globeObjects: () => [earth, clouds, atmosphere, glass] });
+  detail = createDetail({ scene: globe, camera, renderer, earthMat, isPhone, latLonToVec3 });
   layers = createLayers({
-    scene, camera, renderer, isPhone, latLonToVec3, view, overlayRadius,
-    setNews: (on) => { newsOn=on; if(!on) hideCard(); applyFilter(); },
+    scene: globe, camera, renderer, isPhone, latLonToVec3, view,
+    setNews: (on) => {
+      newsOn=on;
+      if(!on){newsController?.abort();hideCard();if(newsClusters)newsClusters.clear();}
+      else if(!newsLast||Date.now()-newsLast>=5*60_000)loadNews();
+      applyFilter();
+    },
+    flyTo,
     hideNews: hideCard,
     newsDistance: (x,y) => {
-      if (!newsOn || !markerPoints) return Infinity;
-      let best=Infinity;
-      for(const c of clusters){
-        if(!c.visible || c.dir.dot(camera.position)<1.001) continue;
-        const v=c.dir.clone().multiplyScalar(overlayRadius(1.018)+detailHeight(c.lat,c.lon)).project(camera);
-        const d=Math.hypot((v.x*.5+.5)*innerWidth-x,(-v.y*.5+.5)*innerHeight-y);
-        if(d<best) best=d;
-      }
-      return best;
+      if(!newsOn||!newsClusters)return Infinity;
+      const h=newsClusters.hit(x,y);
+      return h?h.distance:Infinity;
     },
     weather: {
       get: () => weatherOn,
-      set: (on) => { weatherOn=on; $("btn-weather").setAttribute("aria-pressed",String(on)); }
+      set: (on) => {
+        weatherOn=on;$("btn-weather").setAttribute("aria-pressed",String(on));
+        if(on){if(!weatherLast||Date.now()-weatherLast>=30*60_000)refreshWeather();}
+        else weatherController?.abort();
+      }
     },
     heightAt: detailHeight,
   });
+  window.EARTH={
+    scene,camera,globe,renderer,R:1,
+    view,THREE,latLonToVec3,surfaceRadius,
+    heightAt:detailHeight,
+    get quality(){return qualityLevel;},
+    menu:document.querySelector("#layers-panel .layers-list"),
+    get clusters(){return [...(newsOn&&newsClusters?newsClusters.current:[]),...(layers?.visibleClusters?.()||[])];}
+  };
+  window.dispatchEvent(new CustomEvent("earth:ready",{detail:window.EARTH}));
   window.__earth.layers = layers;
   window.__earth.detail = () => detail.stats();
-  window.__earth.stand = () => stand.stats();
   window.__earth.setView = (lat,lon,dist) => {
     flying=null; vel.lat=vel.lon=0;
     Object.assign(view,{lat,lon,dist}); Object.assign(goal,{lat,lon,dist});
@@ -1027,9 +1130,21 @@ async function init() {
   };
   $("loading").classList.add("done");
   loadNews();
-  loadWeather().catch(() => { $("weather-status").textContent = "Live satellite weather unavailable right now"; });
-  setInterval(loadNews, 5 * 60_000);
-  setInterval(() => loadWeather().catch(() => {}), 30 * 60_000);
+  $("weather-status").textContent="Weather is off";
+  setInterval(() => {
+    if(document.hidden)return;
+    if(newsOn&&(!newsLast||Date.now()-newsLast>=5*60_000))loadNews();
+    if(weatherOn&&(!weatherLast||Date.now()-weatherLast>=30*60_000))refreshWeather();
+  },15000);
+  document.addEventListener("visibilitychange",()=>{
+    if(document.hidden) {
+      newsController?.abort();weatherController?.abort();
+    } else {
+      qualityTime=0;qualityFrames=0;clock.getDelta();
+      if(newsOn&&(!newsLast||Date.now()-newsLast>=5*60_000))loadNews();
+      if(weatherOn&&(!weatherLast||Date.now()-weatherLast>=30*60_000))refreshWeather();
+    }
+  });
   setInterval(() => sunDirection(new Date(), sunDir), 60_000);
 }
 init();
@@ -1041,16 +1156,50 @@ window.__earth = {
   visibleCountries: () => clusters.filter((c) => c.visible).map((c) => c.items.filter(matchesFilter).map((s) => s.country)),
   get highlight() { return !!countryHighlight; },
   view, goal,
+  screenClusters:()=>newsClusters?newsClusters.current.map(c=>({lat:c.lat,lon:c.lon,count:c.items.length,places:c.places,...newsClusters.project(c,30)})):[],
   info: () => ({ textures: renderer.info.memory.textures, geometries: renderer.info.memory.geometries, calls: renderer.info.render.calls }),
-  project: (lat, lon) => { const v = latLonToVec3(lat, lon, 1.018); const front = v.dot(camera.position) > 1.02; v.project(camera); return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (-v.y * 0.5 + 0.5) * innerHeight, front }; },
+  project: (lat, lon) => { const v = globe.localToWorld(latLonToVec3(lat, lon, surfaceRadius(lat,lon))); const front = v.dot(camera.position.clone().sub(v)) > 0; v.project(camera); return { x: (v.x * 0.5 + 0.5) * innerWidth, y: (-v.y * 0.5 + 0.5) * innerHeight, front }; },
 };
 
 const clock = new THREE.Clock();
 let elapsed = 0;
+let qualityLevel=0,qualityTime=0,qualityFrames=0,goodWindows=0;
+const maxPixelRatio=Math.min(window.devicePixelRatio||1,isPhone?1.75:2);
+function setQuality(level) {
+  qualityLevel=THREE.MathUtils.clamp(level,0,3);
+  const factors=[1,.78,.58,.45];
+  const ratio=Math.max(Math.min(maxPixelRatio,.6),maxPixelRatio*factors[qualityLevel]);
+  renderer.setPixelRatio(ratio);
+  renderer.setSize(window.innerWidth,window.innerHeight);
+  markerUniforms.uPixelRatio.value=ratio;
+  detail?.setQuality(qualityLevel);
+  const fraction=[1,.7,.45,.28][qualityLevel];
+  layers?.setQuality(fraction);
+  const stars=scene.children.find(o=>o.isPoints&&o.material?.isPointsMaterial);
+  if(stars)stars.geometry.setDrawRange(0,Math.floor(2600*fraction));
+}
+function adaptQuality(dt) {
+  if(!layers||elapsed<3||dt<=0)return;
+  qualityTime+=dt;qualityFrames++;
+  if(qualityTime<3)return;
+  const fps=qualityFrames/qualityTime;
+  qualityTime=0;qualityFrames=0;
+  window.__earth.fps=Math.round(fps);
+  if(fps<32) {
+    goodWindows=0;
+    if(qualityLevel<3)setQuality(qualityLevel+1);
+  } else if(fps>55) {
+    goodWindows++;
+    if(goodWindows>=5&&qualityLevel>0){goodWindows=0;setQuality(qualityLevel-1);}
+  } else goodWindows=0;
+  window.__earth.quality={level:qualityLevel,pixelRatio:renderer.getPixelRatio()};
+}
 function animate() {
   requestAnimationFrame(animate);
   const rawDt = clock.getDelta();
+  if(document.hidden)return;
   const dt = Math.min(rawDt, 0.25);
+  adaptQuality(rawDt);
   elapsed += dt;
   const now = performance.now() / 1000;
   if (flying) {
@@ -1084,13 +1233,12 @@ function animate() {
   }
   updateCamera();
   if (detail) detail.update(dt, view);
-  if (stand) stand.update(elapsed, view);
-  clouds.rotation.y = elapsed * 0.004;
+  clouds.rotation.y = 0;
   const closeCloud = THREE.MathUtils.smoothstep(view.dist, 1.12, 1.65);
   const targetOp = weatherOn && cloudUniforms.uCloud.value ? 1 : 0;
   weatherFade += (targetOp - weatherFade) * (1 - Math.exp(-dt * 3));
   cloudUniforms.uOpacity.value = weatherFade * closeCloud;
-  clouds.visible = !!cloudUniforms.uCloud.value && view.dist > 1.025;
+  clouds.visible = !!cloudUniforms.uCloud.value && view.dist > 1.025 && cloudUniforms.uOpacity.value > .002;
   earthUniforms.uCloudAngle.value = clouds.rotation.y;
   earthUniforms.uTime.value = elapsed;
   earthUniforms.uShadowStrength.value = cloudUniforms.uOpacity.value;
@@ -1102,25 +1250,29 @@ function animate() {
 
   const alt = view.dist - 1;
   if (markerPoints) {
-    markerPoints.visible = newsOn;
-    if (alt < 0.15 && detail) {
-      const pos = markerPoints.geometry.getAttribute("position");
-      clusters.forEach((c,i) => {
-        const r = overlayRadius(1.018) + detailHeight(c.lat,c.lon);
-        pos.setXYZ(i,c.dir.x*r,c.dir.y*r,c.dir.z*r);
-      });
-      pos.needsUpdate = true;
-      markerPoints.userData.adjusted=true;
-    } else if (markerPoints.userData.adjusted) {
-      const pos = markerPoints.geometry.getAttribute("position");
-      clusters.forEach((c,i)=>pos.setXYZ(i,c.dir.x*1.018,c.dir.y*1.018,c.dir.z*1.018));
-      pos.needsUpdate=true;
-      markerPoints.userData.adjusted=false;
-    }
-    if (alt >= 0.15) markerPoints.scale.setScalar(overlayRadius(1.018)/1.018);
-    else markerPoints.scale.setScalar(1);
+    markerPoints.visible = false;
+    updateNewsClusters(dt);
   }
-  if (countryHighlight) countryHighlight.scale.setScalar(overlayRadius(1.02)/1.02);
+  if (countryHighlight) {
+    countryHighlight.scale.setScalar(1);
+    countryHighlight.userData.age = (countryHighlight.userData.age ?? 1) + dt;
+    if (countryHighlight.userData.age > 0.25) {
+      countryHighlight.userData.age = 0;
+      countryHighlight.traverse((o) => {
+        if (!o.userData.border) return;
+        const pos = o.geometry.getAttribute("position");
+        for (let i=0;i<pos.count;i++) {
+          countryDir.fromBufferAttribute(pos,i).normalize();
+          const [lat,lon] = surfaceLatLon(countryDir);
+          countryDir.multiplyScalar(surfaceRadius(lat,lon));
+          pos.setXYZ(i,countryDir.x,countryDir.y,countryDir.z);
+        }
+        pos.needsUpdate=true;
+        updateBorderOther(o.geometry);
+      });
+    }
+  }
+  markerUniforms.uCamera.value.copy(camera.position);
   if (layers) layers.update(dt,elapsed);
   earthUniforms.uCamPos.value.copy(camera.position);
   cloudUniforms.uCamPos.value.copy(camera.position);
@@ -1133,12 +1285,12 @@ function animate() {
     track.style.transform = "translateX(" + tickerX + "px)";
   }
   if (countryGlow) countryGlow.material.uniforms.uTime.value = elapsed;
-  if (stand) stand.render();
   renderer.render(scene, camera);
 }
 animate();
 
 window.addEventListener("resize", () => {
+  clusterDirty=true;
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);

@@ -1,3 +1,5 @@
+import { usWebcams, serveCamera } from "./_webcams.js";
+
 // Keyless live globe layers. Each layer is loaded only when enabled.
 const cache = new Map();
 const pending = new Map();
@@ -243,12 +245,13 @@ const LAYERS = {
    if(!rows.length)throw new Error("No satellite data");
    return {satellites:rows,items:[]};
  }},
- webcams: { ttl:180, source:"Fintraffic Digitraffic · Singapore LTA", async get() {
-   const [fi,sg]=await Promise.allSettled([
+ webcams: { ttl:180, source:"Public traffic cameras", async get() {
+   const [us,fi,sg]=await Promise.allSettled([
+     usWebcams(),
      request("https://tie.digitraffic.fi/api/weathercam/v1/stations"),
      request("https://api.data.gov.sg/v1/transport/traffic-images")
    ]);
-   if(fi.status==="rejected"&&sg.status==="rejected")throw new Error("Webcams unavailable");
+   if(fi.status==="rejected"&&sg.status==="rejected"&&(us.status==="rejected"||!us.value.items.length))throw new Error("Webcams unavailable");
    const items=[];
    if(fi.status==="fulfilled") {
      for(const f of fi.value.features||[]) {
@@ -256,7 +259,7 @@ const LAYERS = {
        const preset=p.presets?.find(x=>x.inCollection);
        if(!c||!preset||p.collectionStatus!=="GATHERING"||!valid(c[1],c[0]))continue;
        items.push({lat:num(c[1]),lon:num(c[0]),title:String(p.name||p.id).replace("_"," · "),sub:"Finland · public road camera",
-         image:"https://weathercam.digitraffic.fi/"+encodeURIComponent(preset.id)+".jpg",time:p.dataUpdatedTime});
+         image:"/api/layers?camera="+encodeURIComponent("https://weathercam.digitraffic.fi/"+encodeURIComponent(preset.id)+".jpg"),source:"Fintraffic Digitraffic",time:p.dataUpdatedTime});
      }
    }
    // Sample Finnish cameras for a lighter display, retaining cameras throughout the country.
@@ -266,10 +269,18 @@ const LAYERS = {
      for(const c of sg.value.items?.[0]?.cameras||[]) {
        const l=c.location||{};
        if(!valid(l.latitude,l.longitude)||!c.image)continue;
-       singapore.push({lat:l.latitude,lon:l.longitude,title:"Singapore camera "+c.camera_id,sub:"Singapore · public traffic camera",image:c.image,time:c.timestamp});
+       singapore.push({lat:l.latitude,lon:l.longitude,title:"Singapore camera "+c.camera_id,sub:"Singapore · public traffic camera",image:c.image,source:"Singapore LTA",time:c.timestamp});
      }
    }
-   return {items:[...finnish,...sample(singapore,40)]};
+   const american=us.status==="fulfilled"?us.value:{items:[],coverage:[]};
+   const sources=[...new Set(american.items.map(c=>c.source))];
+   if(finnish.length)sources.push("Fintraffic Digitraffic");
+   if(singapore.length)sources.push("Singapore LTA");
+   const countries=[...(american.items.length?["United States"]:[]),...(finnish.length?["Finland"]:[]),...(singapore.length?["Singapore"]:[])];
+   return {items:[...american.items,...sample(finnish,80),...sample(singapore,30)],source:sources.join(" · "),
+     coverage:(american.coverage.length?"US: "+american.coverage.join(", "):"US cameras temporarily unavailable")+
+       " · Also: "+countries.filter(c=>c!=="United States").join(", ").replace(/^$/,"none")};
+
  }}
 };
 
@@ -277,6 +288,8 @@ export default async function handler(req,res) {
   res.setHeader("Access-Control-Allow-Origin","*");
   res.setHeader("Access-Control-Allow-Methods","GET, OPTIONS");
   if(req.method==="OPTIONS"){res.status(204).end();return;}
+  const params=new URL(req.url||"/","http://localhost").searchParams;
+  if(req.query?.camera!==undefined || params.has("camera")){await serveCamera(req,res);return;}
   const name=String(req.query?.layer || new URL(req.url,"http://localhost").searchParams.get("layer") || "");
   if(!Object.hasOwn(LAYERS,name)){res.setHeader("Cache-Control","no-store");res.status(400).json({error:"Unknown layer"});return;}
   const layer=LAYERS[name];

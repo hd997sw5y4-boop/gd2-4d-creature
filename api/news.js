@@ -7,6 +7,7 @@
 import GAZ from "./_gazetteer.json" with { type: "json" };
 import COUNTRY_CODES from "./_countries.json" with { type: "json" };
 import { makeSummary, trimSummary } from "./_summary.js";
+import { loadGdelt } from "./_gdelt.js";
 const TTL_MS = 5 * 60_000;
 
 const FEEDS = [
@@ -51,6 +52,31 @@ const FEEDS = [
   ["The Verge", "tech", "https://www.theverge.com/rss/index.xml"],
   ["Ars Technica", "tech", "https://feeds.arstechnica.com/arstechnica/index"],
   ["ScienceDaily", "science", "https://www.sciencedaily.com/rss/all.xml"],
+  ["Sky News", "world", "https://feeds.skynews.com/feeds/rss/world.xml"],
+  ["Sky News", "business", "https://feeds.skynews.com/feeds/rss/business.xml"],
+  ["Euronews", "world", "https://www.euronews.com/rss"],
+  ["ABC News", "world", "https://abcnews.go.com/abcnews/topstories"],
+  ["ABC News", "world", "https://abcnews.go.com/abcnews/usheadlines"],
+  ["CBC News", "world", "https://www.cbc.ca/webfeed/rss/rss-topstories"],
+  ["ABC Australia", "world", "https://www.abc.net.au/news/feed/51120/rss.xml"],
+  ["South China Morning Post", "world", "https://www.scmp.com/rss/91/feed"],
+  ["Times of India", "world", "https://timesofindia.indiatimes.com/rssfeedstopstories.cms"],
+  ["Times of India", "world", "https://timesofindia.indiatimes.com/rssfeeds/296589292.cms"],
+  ["The Japan Times", "world", "https://www.japantimes.co.jp/feed/"],
+  ["Africanews", "world", "https://www.africanews.com/feed/rss"],
+  ["MercoPress", "world", "https://en.mercopress.com/rss/"],
+  ["Buenos Aires Times", "world", "https://www.batimes.com.ar/feed"],
+  ["Los Angeles Times", "world", "https://www.latimes.com/california/rss2.0.xml"],
+  ["The Texas Tribune", "world", "https://www.texastribune.org/feeds/main/"],
+  ["SFGATE", "world", "https://www.sfgate.com/bayarea/feed/Bay-Area-News-429.php"],
+  ["Seattle Times", "world", "https://www.seattletimes.com/feed/"],
+  ["Honolulu Civil Beat", "world", "https://www.civilbeat.org/feed/"],
+  ["Colorado Public Radio", "world", "https://www.cpr.org/feed/"],
+  ["NASA", "science", "https://www.nasa.gov/news-release/feed/"],
+  ["Chicago Sun-Times", "world", "https://chicago.suntimes.com/rss/index.xml"],
+  ["The New York Times", "world", "https://rss.nytimes.com/services/xml/rss/nyt/US.xml"],
+  ["Space.com", "science", "https://www.space.com/feeds/all"],
+  ["New Scientist", "science", "https://www.newscientist.com/feed/home/"],
 ];
 
 const ENT = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ldquo: "\u201c", rdquo: "\u201d", lsquo: "\u2018", rsquo: "\u2019", ndash: "\u2013", mdash: "\u2014", hellip: "\u2026" };
@@ -82,7 +108,8 @@ function parseFeed(xml) {
     }
     const desc = decode(tag(b, "description")) || decode(tag(b, "summary"));
     const dateStr = decode(tag(b, "pubDate")) || decode(tag(b, "published")) || decode(tag(b, "updated")) || decode(tag(b, "dc:date"));
-    const t = Date.parse(dateStr);
+    const normalizedDate=dateStr.replace(/\bUT$/,"GMT").replace(/\bEST$/,"-0500").replace(/\bEDT$/,"-0400");
+  const t = Date.parse(normalizedDate);
     const summary = title ? makeSummary(["description", "summary", "content:encoded", "content", "media:description", "media:group"].map((name) => {
       const raw = tag(b, name);
       return name === "media:group" ? (raw && tag(raw, "media:description")) : raw;
@@ -166,61 +193,167 @@ let cache = null;
 let cacheAt = 0;
 let pending = null;
 
+const LOCAL_FALLBACKS = {
+ "Los Angeles Times":[34.05,-118.24,"Los Angeles, United States"],
+ "Chicago Sun-Times":[41.85,-87.65,"Chicago, United States"],
+ "The Texas Tribune":[30.27,-97.74,"Austin, United States"],
+ "SFGATE":[37.77,-122.42,"San Francisco, United States"],
+ "Seattle Times":[47.61,-122.33,"Seattle, United States"],
+ "Honolulu Civil Beat":[21.31,-157.86,"Honolulu, United States"],
+ "Colorado Public Radio":[39.74,-104.98,"Denver, United States"]
+};
+function titleKey(title) {
+ return String(title||"").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu," ").trim();
+}
+function linkKey(link) {
+ try {
+  const u=new URL(link);
+  for(const k of [...u.searchParams.keys()])if(/^utm_|^at_|^fbclid$|^gclid$/i.test(k))u.searchParams.delete(k);
+  return u.hostname.replace(/^www\./,"")+u.pathname.replace(/\/$/,"")+u.search;
+ } catch{return link;}
+}
+function gdeltCategory(it) {
+ const c=refineCategory(it.title,"world");
+ if(c!=="world")return c;
+ const t=it.themes||"";
+ if(/NATURAL_DISASTER|HEALTH_|MEDICAL/.test(t))return refineCategory(it.title,"health");
+ if(/SCIENCE_|ENV_|SPACE/.test(t))return "science";
+ if(/ECON_/.test(t))return "business";
+ if(/CYBER|TECHNOLOGY/.test(t))return "tech";
+ if(/SPORTS/.test(t))return "sports";
+ return "world";
+}
+function balanced(list,limit) {
+ if(list.length<=limit)return list;
+ const groups=new Map();
+ for(const it of list) {
+  const key=it.gdelt?"GDELT:"+it.source:it.source;
+  if(!groups.has(key))groups.set(key,[]);
+  groups.get(key).push(it);
+ }
+ const arrays=[...groups.values()],out=[];
+ // Take recent batches while retaining coverage from every publisher.
+ for(let round=0;out.length<limit;round++) {
+  let any=false;
+  for(const arr of arrays) {
+   for(let j=0;j<3;j++) {
+    const it=arr[round*3+j];
+    if(it){out.push(it);any=true;}
+    if(out.length>=limit)break;
+   }
+   if(out.length>=limit)break;
+  }
+  if(!any)break;
+ }
+ return out;
+}
+
 async function build() {
+  const gdeltPromise=loadGdelt();
   const results = await Promise.allSettled(FEEDS.map(async ([source, cat, url]) => {
     const r = await fetch(url, {
-      signal: AbortSignal.timeout(8000),
-      headers: { "User-Agent": "Mozilla/5.0 (compatible; gd2-earth-news/1.0)", Accept: "application/rss+xml, application/xml, text/xml, */*" },
+      signal: AbortSignal.timeout(6000),
+      headers: source === "New Scientist" ? { Accept: "application/rss+xml,application/xml;q=0.9,*/*;q=0.8" } : { "User-Agent": "Mozilla/5.0 (compatible; gd2-earth-news/1.0)", Accept: "*/*" },
     });
     if (!r.ok) throw new Error(source + " " + r.status);
-    return { source, cat, items: parseFeed(await r.text()) };
+    const items=parseFeed(await r.text());
+    if(!items.length)throw new Error(source+" empty feed");
+    items.sort((a,b)=>(b.time||0)-(a.time||0));
+    return { source, cat, items:items.slice(0,30) };
   }));
-  const sources = [];
-  const seen = new Map();
-  results.forEach((res, i) => {
-    const [source, cat] = FEEDS[i];
-    if (res.status !== "fulfilled") { sources.push({ source, feed: FEEDS[i][2], ok: false }); return; }
-    sources.push({ source, feed: FEEDS[i][2], ok: true, items: res.value.items.length });
-    for (const it of res.value.items) {
-      const key = it.title.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 90);
-      if (!key) continue;
-      if (seen.has(key)) {
-        const prev = seen.get(key);
-        if (!prev.summary && it.summary) prev.summary = it.summary;
-        continue;
-      }
-      seen.set(key, { ...it, source, cat: refineCategory(it.title, cat) });
+
+  const gdelt=await gdeltPromise;
+  const now=Date.now();
+  const sources=[];
+  const seen=new Map(),links=new Map(),inverted=new Map();
+  const located=[],unlocated=[];
+
+  function add(it,source,cat,isGdelt=false) {
+   const normal=titleKey(it.title);
+   if(!normal)return;
+   if(it.time&&(it.time>now+3600e3||now-it.time>4*86400e3))return;
+   const link=it.link.replace(/[?&]at_medium=RSS&at_campaign=rss/,"");
+   const lk=linkKey(link);
+   let prev=seen.get(normal)||links.get(lk);
+   const words=[...new Set(normal.split(" ").filter(w=>w.length>2))];
+   if(!prev&&words.length>=5) {
+    const candidates=new Set();
+    for(const w of words)for(const c of inverted.get(w)||[]) {
+      candidates.add(c);
+      if(candidates.size>120)break;
     }
-  });
-  const located = [];
-  const unlocated = [];
-  const now = Date.now();
-  for (const it of seen.values()) {
-    if (it.time && (it.time > now + 3600e3 || now - it.time > 4 * 86400e3)) continue;
-    const link = it.link.replace(/[?&]at_medium=RSS&at_campaign=rss/, "");
-    const base = { title: it.title, ...(it.summary ? { summary: it.summary } : {}), link, source: it.source, time: it.time ? new Date(it.time).toISOString() : null, category: it.cat };
-    let loc = locate(it.title);
-    if (!loc && it.desc) {
-      // Fallback: a description phrase like "in <Place>" or "near <Place>".
-      const dm = it.desc.match(/\b(?:in|at|near)\s+([A-Z][\w'.\u2019-]*(?:\s+[A-Z][\w'.\u2019-]*){0,2})/);
-      if (dm) loc = locate(dm[1]);
+    for(const c of candidates) {
+      let common=0;for(const w of words)if(c.words.has(w))common++;
+      if(common/(words.length+c.words.size-common)>=.78){prev=c.it;break;}
     }
-    if (loc) located.push({ ...base, lat: loc.hit.lat, lon: loc.hit.lon, place: loc.hit.label, matched: loc.sub, country: countryOf(loc.hit.label) });
-    else unlocated.push(base);
+   }
+   if(prev){if(!prev.summary&&it.summary)prev.summary=it.summary;return;}
+
+   const category=isGdelt?gdeltCategory(it):refineCategory(it.title,cat);
+   const base={title:it.title,...(it.summary?{summary:it.summary}:{}),link,source,
+      time:it.time?new Date(it.time).toISOString():null,category,
+      ...(isGdelt?{gdelt:true,language:it.language||""}:{})};
+   let loc=null;
+   if(it.geo)loc={hit:{...it.geo,label:it.geo.place}};
+   else {
+     loc=locate(it.title);
+     if(!loc&&it.desc) {
+       const dm=it.desc.match(/\b(?:in|at|near)\s+([A-Z][\w'.\u2019-]*(?:\s+[A-Z][\w'.\u2019-]*){0,2})/);
+       if(dm)loc=locate(dm[1]);
+     }
+   }
+   let story=base;
+   if(loc) {
+     let country=countryOf(loc.hit.label);
+     if(!country&&it.geo) {
+       const parts=loc.hit.label.split(",").map(x=>x.trim());
+       country=countryOf(parts[parts.length-1]);
+     }
+     story={...base,lat:loc.hit.lat,lon:loc.hit.lon,place:loc.hit.label,...(loc.sub?{matched:loc.sub}:{}),country};
+     located.push(story);
+   } else if(LOCAL_FALLBACKS[source]) {
+     const [lat,lon,place]=LOCAL_FALLBACKS[source];
+     story={...base,lat,lon,place:place+" (local coverage)",country:"US"};
+     located.push(story);
+   } else unlocated.push(story);
+   seen.set(normal,story);links.set(lk,story);
+   if(words.length>=5) {
+     const entry={it:story,words:new Set(words)};
+     for(const w of words){if(!inverted.has(w))inverted.set(w,[]);inverted.get(w).push(entry);}
+   }
   }
-  const byTime = (a, b) => (Date.parse(b.time || 0) || 0) - (Date.parse(a.time || 0) || 0);
-  located.sort(byTime);
-  unlocated.sort(byTime);
-  const okCount = sources.filter((s) => s.ok).length;
+
+  results.forEach((res,i)=>{
+   const [source,cat,feed]=FEEDS[i];
+   if(res.status!=="fulfilled"){sources.push({source,feed,ok:false});return;}
+   sources.push({source,feed,ok:true,items:res.value.items.length});
+   for(const it of res.value.items)add(it,source,cat);
+  });
+  // Interleave English and translated GDELT articles.
+  for(const g of gdelt)sources.push({source:g.source,feed:g.feed,ok:g.ok,items:g.items.length});
+  for(let i=0;i<150;i++)for(const g of gdelt)if(g.items[i])add(g.items[i],g.items[i].source,"world",true);
+
+  const byTime=(a,b)=>(Date.parse(b.time||0)||0)-(Date.parse(a.time||0)||0);
+  located.sort(byTime);unlocated.sort(byTime);
+  const rss=located.filter(x=>!x.gdelt),geo=located.filter(x=>x.gdelt);
+  const gCount=Math.min(180,geo.length);
+  const chosenG=geo.slice(0,gCount);
+  const chosenR=balanced(rss,800-60-gCount);
+  const selected=[...chosenR,...chosenG].sort(byTime);
+  const extra=Math.max(0,800-selected.length);
+  const other=balanced(unlocated,Math.min(60,extra));
+  selected.push(...balanced(rss.filter(x=>!chosenR.includes(x)),Math.max(0,800-selected.length-other.length)));
+  selected.sort(byTime);other.sort(byTime);
   return {
-    updated: new Date().toISOString(),
-    feedsOk: okCount,
-    feedsTotal: FEEDS.length,
-    locatedCount: located.length,
-    stories: located.slice(0, 600),
-    unlocated: unlocated.slice(0, 80),
-    sources,
-    attribution: "Headlines link to their publishers. Locations are places named in each headline, geocoded with GeoNames.",
+   updated:new Date().toISOString(),
+   feedsOk:sources.filter(x=>x.ok).length,
+   feedsTotal:sources.length,
+   rssFeedsOk:sources.slice(0,FEEDS.length).filter(x=>x.ok).length,
+   rssFeedsTotal:FEEDS.length,
+   gdeltCount:selected.filter(x=>x.gdelt).length,
+   locatedCount:located.length,
+   stories:selected,unlocated:other,sources,
+   attribution:"Headlines link to their publishers. Locations: GeoNames and GDELT Project."
   };
 }
 

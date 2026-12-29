@@ -1,0 +1,110 @@
+import { inflateRaw } from "node:zlib";
+import { promisify } from "node:util";
+const unzip=promisify(inflateRaw);
+import { cleanText } from "./_summary.js";
+
+const UA={"User-Agent":"Mozilla/5.0 (compatible; gd2-earth-news/1.0)"};
+function date(s) {
+ const m=String(s||"").match(/^(\d{4})(\d{2})(\d{2})T?(\d{2})(\d{2})(\d{2})/);
+ return m?Date.UTC(+m[1],+m[2]-1,+m[3],+m[4],+m[5],+m[6]):null;
+}
+async function fetchOK(url,signal) {
+ const r=await fetch(url,{signal,headers:UA});
+ if(!r.ok)throw new Error("GDELT "+r.status);
+ return r;
+}
+
+async function readZipLines(response,onLine,maxLines=5000) {
+ const chunks=[];let size=0;
+ for await(const chunk of response.body) {
+  size+=chunk.length;
+  if(size>24*1024*1024)throw new Error("GDELT file too large");
+  chunks.push(chunk);
+ }
+ const buf=Buffer.concat(chunks);
+ let eocd=-1;
+ for(let i=buf.length-22;i>=Math.max(0,buf.length-65557);i--) {
+  if(buf.readUInt32LE(i)===0x06054b50){eocd=i;break;}
+ }
+ if(eocd<0)throw new Error("Invalid GDELT ZIP");
+ const central=buf.readUInt32LE(eocd+16);
+ if(buf.readUInt32LE(central)!==0x02014b50)throw new Error("Invalid GDELT directory");
+ const method=buf.readUInt16LE(central+10),compressed=buf.readUInt32LE(central+20);
+ const local=buf.readUInt32LE(central+42);
+ const start=local+30+buf.readUInt16LE(local+26)+buf.readUInt16LE(local+28);
+ const data=buf.subarray(start,start+compressed);
+ const raw=method===8?await unzip(data,{maxOutputLength:100*1024*1024}):data;
+ let offset=0,count=0;
+ while(offset<raw.length&&count<maxLines) {
+  let end=raw.indexOf(10,offset);
+  if(end<0)end=raw.length;
+  onLine(raw.toString("utf8",offset,end));
+  offset=end+1;count++;
+ }
+}
+
+export async function loadGdelt() {
+ const jobs=[];
+ for(const translated of [false,true]) {
+  const name=translated?"GDELT (multilingual)":"GDELT";
+  const index="https://data.gdeltproject.org/gdeltv2/"+(translated?"lastupdate-translation.txt":"lastupdate.txt");
+  jobs.push((async()=>{
+   try {
+    const signal=AbortSignal.timeout(7500);
+    const listing=await (await fetchOK(index,signal)).text();
+    const suffix=translated?".translation.gkg.csv.zip":".gkg.csv.zip";
+    const line=listing.split(/\r?\n/).find(l=>l.trim().endsWith(suffix)&& (translated||!l.includes(".translation.")));
+    if(!line)throw new Error("GDELT listing unavailable");
+    const url=line.trim().split(/\s+/).pop().replace(/^http:/,"https:");
+    if(!url.startsWith("https://data.gdeltproject.org/"))throw new Error("Invalid GDELT URL");
+    let response;
+    try{response=await fetchOK(url,signal);}
+    catch(e) {
+      // A newly listed file may not yet be available; use the previous interval.
+      const m=url.match(/\/(\d{14})\./);
+      if(!m||!String(e.message).includes("404"))throw e;
+      const previous=new Date(date(m[1])-15*60000).toISOString().replace(/[-:T]/g,"").slice(0,14);
+      response=await fetchOK(url.replace(m[1],previous),signal);
+    }
+    const items=[];
+    const perDomain=new Map();
+    await readZipLines(response,line=>{
+     const f=line.split("\t");
+     if(f.length<27||items.length>=150)return;
+     const titleMatch=f[26].match(/<PAGE_TITLE>([\s\S]*?)<\/PAGE_TITLE>/i);
+     if(!titleMatch)return;
+     const title=cleanText(titleMatch[1]);
+     const link=f[4];
+     if(!title||!/^https?:\/\//.test(link))return;
+     const domain=f[3]||"GDELT";
+     if((perDomain.get(domain)||0)>=5)return;
+     const locations=[];
+     for(const raw of (f[9]||"").split(";")) {
+      const a=raw.split("#");
+      if(a.length<5||a[3]===undefined)continue;
+      const lat=Number(a[4]),lon=Number(a[5]);
+      if(a[4]!==""&&a[5]!==""&&Number.isFinite(lat)&&Number.isFinite(lon)&&Math.abs(lat)<=90&&Math.abs(lon)<=180)
+       locations.push({type:Number(a[0]),place:a[1],lat,lon});
+     }
+     if(!locations.length)return;
+     // Prefer a GDELT location named in the headline, then a city.
+     const lower=title.toLowerCase();
+     let loc=locations.find(l=>{
+       const n=l.place.split(",")[0].trim().toLowerCase();
+       return n.length>2&&lower.includes(n);
+     });
+     if(!loc)loc=locations.find(l=>l.type===4||l.type===3)||locations[0];
+     perDomain.set(domain,(perDomain.get(domain)||0)+1);
+     const pub=f[26].match(/<PAGE_PRECISEPUBTIMESTAMP>(\d+)<\/PAGE_PRECISEPUBTIMESTAMP>/);
+     const time=date(pub?.[1]||f[1]);
+     const lang=(f[25]||"").match(/srclc:([^;]+)/)?.[1]||"eng";
+     items.push({title,summary:"",desc:"",link,time,source:domain+" · GDELT",geo:loc,language:lang,themes:f[7]||""});
+    });
+    if(!items.length)throw new Error("No GDELT articles");
+    return {source:name,feed:index,ok:true,items};
+   } catch(e){return {source:name,feed:index,ok:false,items:[]};}
+  })());
+ }
+
+ return Promise.all(jobs);
+}
