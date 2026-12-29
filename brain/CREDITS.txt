@@ -1,0 +1,8 @@
+Brain surface mesh (brain-mesh.bin): derived from the MNI ICBM152 nonlinear symmetric template
+grey/white matter maps distributed with nilearn.
+(c) Louis Collins, McConnell Brain Imaging Centre, Montreal Neurological Institute, McGill University.
+Permission to use, copy, modify, and distribute for any purpose and without fee is granted,
+provided that the above copyright notice appear in all copies.
+
+Deep structures and region labels: derived from FreeSurfer fsaverage5 surfaces distributed with nilearn.
+Mesh compression: meshoptimizer (MIT). Rendering: Three.js (MIT).
