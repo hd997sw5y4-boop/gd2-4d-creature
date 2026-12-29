@@ -74,7 +74,27 @@ const LAYERS = {
    }) };
  }},
  flights: { ttl: 300, source: "OpenSky Network", async get() {
-   const d=await request("https://opensky-network.org/api/states/all", "json", 12000);
+   let d;
+   try { d=await request("https://opensky-network.org/api/states/all", "json", 8000); }
+   catch {
+     // OpenSky can reject requests from hosting providers; use public ADS-B data around major hubs.
+     const hubs=[[40.7,-74],[34,-118.2],[41.9,-87.6],[51.5,-.1],[48.1,11.5],[25.2,55.3],[28.6,77.2],[35.7,139.7],[1.3,103.8],[-23.5,-46.6],[-33.9,151.2],[30,31.2]];
+     const results=await Promise.allSettled(hubs.map(([lat,lon])=>request("https://api.adsb.lol/v2/point/"+lat+"/"+lon+"/250","json",8000)));
+     const seen=new Map();
+     for(const result of results) {
+       if(result.status!=="fulfilled")continue;
+       for(const ac of result.value.ac||result.value.aircraft||[]) {
+         if(!valid(ac.lat,ac.lon)||ac.alt_baro==="ground"||seen.has(ac.hex))continue;
+         const alt=typeof ac.alt_baro==="number"?Math.round(ac.alt_baro*0.3048):null;
+         seen.set(ac.hex,{lat:num(ac.lat,2),lon:num(ac.lon,2),title:(ac.flight||ac.r||ac.hex||"Aircraft").trim(),
+           sub:ac.t||"",detail:(alt!=null?alt.toLocaleString("en-US")+" m altitude":"Altitude unknown")+(typeof ac.gs==="number"?" · "+Math.round(ac.gs*1.852)+" km/h":""),
+           heading:num(ac.track,0)});
+       }
+     }
+     const items=[...seen.values()];
+     if(!items.length)throw new Error("Flight feeds unavailable");
+     return {items:sample(items,5000),total:items.length,source:"adsb.lol · major aviation hubs"};
+   }
    const items=(d.states || []).filter(s => valid(s[6],s[5]) && !s[8]).map(s => ({
      lat:num(s[6],2),lon:num(s[5],2),title:(s[1]||"").trim() || s[0].toUpperCase(),
      sub:s[2] || "", detail:(s[7] != null ? Math.round(s[7]).toLocaleString("en-US")+" m altitude" : "Altitude unknown") + (s[9] != null ? " · "+Math.round(s[9]*3.6)+" km/h" : ""),
@@ -266,7 +286,7 @@ export default async function handler(req,res) {
       if(!pending.has(name))pending.set(name,layer.get().finally(()=>pending.delete(name)));
       try {
         const data=await pending.get(name);
-        entry={at:Date.now(),data:{...data,source:layer.source,updated:new Date().toISOString()}};
+        entry={at:Date.now(),data:{source:layer.source,...data,updated:new Date().toISOString()}};
         cache.set(name,entry);
       } catch(err) {
         if(!entry || Date.now()-entry.at>Math.max(layer.ttl*6000,3600000))throw err;

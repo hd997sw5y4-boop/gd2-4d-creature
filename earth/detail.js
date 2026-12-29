@@ -395,7 +395,7 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
     }
     for (const t of [...tiles.values()]) {
       if (t.state !== "ready") {
-        if (t.retiring && t.state !== "loading" && t.state !== "queued") remove(t);
+        if (t.retiring && t.state !== "loading") remove(t);
         continue;
       }
       const target = t.retiring ? 0 : 1;
