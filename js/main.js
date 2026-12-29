@@ -106,6 +106,27 @@ const nebulaMat = new THREE.ShaderMaterial({
 });
 scene.add(new THREE.Mesh(nebulaGeo, nebulaMat));
 
+
+// Soft circular radial-glow sprite texture (eliminates square WebGL point sprites)
+function createGlowSpriteTexture() {
+  const size = 64;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  const grad = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  grad.addColorStop(0.0, "rgba(255, 255, 255, 1.0)");
+  grad.addColorStop(0.28, "rgba(255, 255, 255, 0.82)");
+  grad.addColorStop(0.62, "rgba(200, 240, 255, 0.22)");
+  grad.addColorStop(1.0, "rgba(0, 0, 0, 0.0)");
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+const glowTex = createGlowSpriteTexture();
+
 // --- Subtle 3D Bioluminescent Dust / Starfield ---
 const particleCount = isMobile ? 420 : 780;
 const pPositions = new Float32Array(particleCount * 3);
@@ -127,10 +148,11 @@ const pGeo = new THREE.BufferGeometry();
 pGeo.setAttribute("position", new THREE.BufferAttribute(pPositions, 3));
 pGeo.setAttribute("color", new THREE.BufferAttribute(pColors, 3));
 const pMat = new THREE.PointsMaterial({
-  size: 0.055,
+  size: 0.14,
+  map: glowTex,
   vertexColors: true,
   transparent: true,
-  opacity: 0.62,
+  opacity: 0.78,
   blending: THREE.AdditiveBlending,
   depthWrite: false
 });
@@ -224,10 +246,11 @@ const nodeGeo = new THREE.BufferGeometry();
 nodeGeo.setAttribute("position", new THREE.BufferAttribute(nodePosArr, 3));
 nodeGeo.setAttribute("color", new THREE.BufferAttribute(nodeColArr, 3));
 const nodeMat = new THREE.PointsMaterial({
-  size: 0.085,
+  size: 0.17,
+  map: glowTex,
   vertexColors: true,
   transparent: true,
-  opacity: 0.9,
+  opacity: 0.92,
   blending: THREE.AdditiveBlending,
   depthWrite: false
 });
@@ -286,17 +309,17 @@ function applyViewMode(mode) {
   } else if (mode === "shadow") {
     sliceMesh.visible = false;
     shadowGroup.visible = true;
-    edgeMat.opacity = 0.9;
-    faceMat.opacity = 0.16;
-    nodeMat.opacity = 0.95;
+    edgeMat.opacity = 0.78;
+    faceMat.opacity = 0.045;
+    nodeMat.opacity = 0.92;
     sliceIndicatorRing.visible = true;
   } else {
     // "both": lush organic solid 3D slice framed inside a faint ethereal 4D shadow
     sliceMesh.visible = true;
     shadowGroup.visible = true;
-    edgeMat.opacity = 0.34;
-    faceMat.opacity = 0.055;
-    nodeMat.opacity = 0.52;
+    edgeMat.opacity = 0.30;
+    faceMat.opacity = 0.018;
+    nodeMat.opacity = 0.48;
     sliceIndicatorRing.visible = false;
   }
 }

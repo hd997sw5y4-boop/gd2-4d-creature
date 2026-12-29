@@ -59,15 +59,29 @@ export function mulMat4Vec4(m, x, y, z, w, out) {
  * Matches the GLSL W-depth iridescent palette:
  * -W (ultraviolet/indigo) -> 0 (cyan/bioluminescent teal) -> +W (magenta/warm gold)
  */
+function smoothstep(e0, e1, x) {
+  const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+  return t * t * (3 - 2 * t);
+}
+
 export function wDepthToRGB(w, hueShift = 0, out = [0, 0, 0]) {
-  const t = Math.max(0, Math.min(1, w * 0.42 + 0.5 + hueShift));
-  // Smooth iridescent multi-stop interpolation
-  const r = 0.52 + 0.48 * Math.cos(6.28318 * (t * 0.85 + 0.72));
-  const g = 0.46 + 0.46 * Math.cos(6.28318 * (t * 0.85 + 0.12));
-  const b = 0.62 + 0.38 * Math.cos(6.28318 * (t * 0.85 + 0.44));
-  out[0] = Math.min(1, Math.max(0, r));
-  out[1] = Math.min(1, Math.max(0, g));
-  out[2] = Math.min(1, Math.max(0, b));
+  const t = Math.max(0, Math.min(1, w * 0.55 + 0.5 + hueShift));
+  const stops = [
+    [0.28, 0.16, 0.92],
+    [0.10, 0.76, 0.98],
+    [0.32, 0.98, 0.78],
+    [0.95, 0.28, 0.82],
+    [1.00, 0.74, 0.28]
+  ];
+  let r = stops[0][0], g = stops[0][1], b = stops[0][2];
+  const ranges = [[0.0, 0.28], [0.24, 0.52], [0.48, 0.78], [0.74, 1.0]];
+  for (let i = 0; i < 4; i++) {
+    const k = smoothstep(ranges[i][0], ranges[i][1], t);
+    r += (stops[i + 1][0] - r) * k;
+    g += (stops[i + 1][1] - g) * k;
+    b += (stops[i + 1][2] - b) * k;
+  }
+  out[0] = r; out[1] = g; out[2] = b;
   return out;
 }
 
