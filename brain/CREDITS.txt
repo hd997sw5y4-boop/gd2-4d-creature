@@ -1,8 +1,18 @@
-Brain surface mesh (brain-mesh.bin): derived from the MNI ICBM152 nonlinear symmetric template
-grey/white matter maps distributed with nilearn.
+Brain anatomy meshes (anatomy.bin): BodyParts3D, © The Database Center for Life Science
+licensed under CC Attribution 4.0 International (https://creativecommons.org/licenses/by/4.0/).
+Source: BodyParts3D 4.0, https://dbarchive.biosciencedbc.jp/en/bodyparts3d/download.html
+(isa_BP3D_4.0_obj_99.zip and partof_BP3D_4.0_obj_99.zip). Meshes were converted to a
+meshopt-compressed format, repositioned as whole parts, and recolored; shapes are unchanged.
+Parts: frontal, parietal, temporal and occipital lobes (left and right, assembled from their
+gyri), cingulate gyri, insulae, cerebellum, midbrain, pons, medulla oblongata, thalami,
+hypothalamus, hippocampi, amygdalae, caudate nuclei, putamina, globus pallidus, corpus callosum,
+lateral, third and fourth ventricles.
+
+Earlier brain surface mesh (brain-mesh.bin, kept for reference): derived from the MNI ICBM152
+nonlinear symmetric template grey/white matter maps distributed with nilearn.
 (c) Louis Collins, McConnell Brain Imaging Centre, Montreal Neurological Institute, McGill University.
 Permission to use, copy, modify, and distribute for any purpose and without fee is granted,
 provided that the above copyright notice appear in all copies.
-
 Deep structures and region labels: derived from FreeSurfer fsaverage5 surfaces distributed with nilearn.
+
 Mesh compression: meshoptimizer (MIT). Rendering: Three.js (MIT).
