@@ -412,7 +412,7 @@ function selectWindow(hours,legacy=false) {
   const caps=[420,180,140,0,20];
   buckets.forEach((bucket,i)=>chosen.push(...balanced(bucket,caps[i])));
   const used=new Set(chosen);
-  if(chosen.length<800)chosen.push(...[...all].sort(byTime).filter(s=>!used.has(s)));
+  if(chosen.length<800)chosen.push(...[...all].sort((x,y)=>Number(x.lat==null)-Number(y.lat==null)||byTime(x,y)).filter(s=>!used.has(s)));
   chosen=chosen.slice(0,800);
  } else {
   const sorted=[...all].sort(byTime);
@@ -421,7 +421,7 @@ function selectWindow(hours,legacy=false) {
   chosen=[...balanced(geo,180),...balanced(rss,560),...balanced(unlocated,60)];
   if(chosen.length<800) {
    const used=new Set(chosen);
-   chosen.push(...sorted.filter(s=>!used.has(s)).slice(0,800-chosen.length));
+   chosen.push(...[...located,...unlocated].filter(s=>!used.has(s)).slice(0,800-chosen.length));
   }
  }
  chosen.sort(byTime);
