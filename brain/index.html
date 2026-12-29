@@ -12,7 +12,7 @@
   <script src="/shared/boot.js"></script>
   <script type="module" src="/shared/shell.js"></script>
 </head>
-<body class="anat-dock-open">
+<body>
   <!-- Brain anatomy meshes: BodyParts3D, © The Database Center for Life Science licensed under CC Attribution 4.0 International. -->
   <nav class="site-tabs" aria-label="Visualizations">
     <div class="site-tabs-inner">
@@ -31,24 +31,49 @@
     <canvas id="anat-canvas" aria-label="3D brain with labeled anatomical parts. Drag to rotate, pinch to zoom, tap a part for details."></canvas>
     <svg id="anat-leaders" aria-hidden="true"></svg>
     <div id="anat-labels"></div>
-    <div class="anat-controls">
-      <div class="anat-title">3D Brain Anatomy</div>
-      <div class="anat-sub">Drag to rotate · Pinch to zoom · Tap a part for details</div>
-      <div class="anat-buttons">
-        <button type="button" id="anat-see" aria-pressed="true">Outer brain: See-through</button>
-        <button type="button" id="anat-labels-toggle" aria-pressed="true">Labels: On</button>
-        <button type="button" id="anat-orbit" aria-pressed="false">Rotate: Off</button>
-        <button type="button" id="anat-circuits-toggle" aria-pressed="true">Circuits: On</button>
-        <button type="button" id="anat-hold" aria-pressed="false">Brief Pulse</button>
-        <button type="button" id="anat-reset">Reset</button>
+    <h1 class="anat-sr">3D Brain Anatomy</h1>
+
+    <div class="anat-toolbar">
+      <button type="button" id="anat-menu-btn" class="anat-icon-btn" aria-label="Brain options" aria-expanded="false" aria-controls="anat-menu">
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><circle cx="5" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="19" cy="12" r="2" fill="currentColor"/></svg>
+      </button>
+      <div id="anat-menu" class="anat-menu" role="menu" aria-label="Brain options" hidden>
+        <div class="anat-menu-row">
+          <span class="anat-menu-label">Outer brain</span>
+          <div class="anat-seg" role="group" aria-label="Outer brain">
+            <button type="button" data-outer="hidden" aria-pressed="true">Hidden</button>
+            <button type="button" data-outer="faint" aria-pressed="false">Faint</button>
+            <button type="button" data-outer="solid" aria-pressed="false">Solid</button>
+          </div>
+        </div>
+        <button type="button" id="anat-labels-toggle" class="anat-menu-item" role="menuitemcheckbox" aria-checked="true"><span>Labels</span><span class="anat-menu-state">On</span></button>
+        <button type="button" id="anat-orbit" class="anat-menu-item" role="menuitemcheckbox" aria-checked="false"><span>Auto-rotate</span><span class="anat-menu-state">Off</span></button>
+        <button type="button" id="anat-hold" class="anat-menu-item" role="menuitemcheckbox" aria-checked="false"><span>Circuit glow</span><span class="anat-menu-state">Brief pulse</span></button>
+        <button type="button" id="anat-reset" class="anat-menu-item" role="menuitem"><span>Reset view</span></button>
       </div>
     </div>
-    <div id="anat-card" class="anat-card" hidden></div>
-    <div id="anat-circuit-card" class="anat-card anat-circuit-card" hidden></div>
+
+    <section id="anat-sheet" class="anat-sheet" aria-live="polite" hidden>
+      <button type="button" class="anat-sheet-handle" aria-label="Expand or collapse details"><span></span></button>
+      <div class="anat-sheet-scroll" id="anat-sheet-body"></div>
+    </section>
+
     <div id="anat-dock" class="anat-dock">
-      <div id="anat-cats" class="anat-cats" role="tablist" aria-label="Circuit categories"></div>
-      <div id="anat-trigs" class="anat-trigs" aria-label="Emotions and circuits"></div>
+      <button type="button" id="anat-picker-btn" class="anat-picker-btn" aria-expanded="false" aria-controls="anat-picker">
+        <span class="anat-picker-dot" id="anat-picker-dot"></span>
+        <span id="anat-picker-text">Explore: Emotions, cognition &amp; more</span>
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 10l4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
     </div>
+    <div id="anat-picker" class="anat-picker" role="dialog" aria-label="Choose an emotion, condition, sense or cognitive function" hidden>
+      <div class="anat-picker-head">
+        <div id="anat-cats" class="anat-cats" role="tablist" aria-label="Categories"></div>
+        <button type="button" id="anat-picker-close" class="anat-picker-close" aria-label="Close list">×</button>
+      </div>
+      <input type="search" id="anat-search" class="anat-search" placeholder="Search…" aria-label="Search emotions, conditions, senses and functions" autocomplete="off" />
+      <div id="anat-trigs" class="anat-trigs" aria-label="Items"></div>
+    </div>
+
     <div id="anat-loading" class="anat-loading">Loading brain anatomy…</div>
     <p class="anat-credit">Anatomy: BodyParts3D, © The Database Center for Life Science, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a></p>
   </main>
