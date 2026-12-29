@@ -147,9 +147,11 @@ const earthMat = new THREE.ShaderMaterial({
     "  float glint = (1.0-smoothstep(0.35,1.0,length(fwidth(N*gScale)))) * step(0.80, gh) * twinkle * (1.0-smoothstep(0.1,0.5,length(gf))) * pow(max(dot(N,H),0.0), 55.0) * 0.8;",
     "  col += vec3(1.0, 0.96, 0.88) * (spec + glint) * ocean * shadow * smoothstep(0.0, 0.2, dot(N, L));",
     "  vec3 nightCol = day * 0.03 + vec3(0.003, 0.005, 0.012) + night * vec3(1.0, 0.84, 0.58) * 4.0;",
-    "  float closeNight = 1.0 - smoothstep(1.04, 1.5, length(uCamPos));",
-    "  nightCol = mix(nightCol, day * vec3(0.62, 0.68, 0.80) + night * vec3(1.0, 0.84, 0.58) * 0.65, closeNight);",
+    "  float closeNight = 1.0 - smoothstep(1.02, 1.7, length(uCamPos));",
+    "  nightCol = mix(nightCol, day * vec3(0.95, 0.98, 1.05) + night * vec3(1.0, 0.84, 0.58) * 0.9, closeNight);",
     "  col = mix(nightCol, col, dayMix);",
+    "  float closeRead = (1.0 - smoothstep(1.02, 1.55, length(uCamPos))) * (1.0 - dayMix);",
+    "  col = mix(col, max(col, day * 2.4 + vec3(0.03, 0.06, 0.11)), closeRead);",
     "  float term = 1.0 - smoothstep(0.0, 0.3, abs(dot(N, L)));",
     "  col = mix(col, col * vec3(1.1, 0.9, 0.78), term * 0.45 * dayMix);",
     "  float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);",
@@ -551,6 +553,25 @@ function fillCard(s, siblings) {
   summary.hidden = !s.summary;
   $("card-source").textContent = s.source;
   $("card-place").textContent = s.place ? "📍 " + s.place : "No place named in headline";
+  const covered = $("card-covered");
+  const extra = Array.isArray(s.also) ? s.also : [];
+  if (s.coveredBy > 1 && extra.length) {
+    covered.hidden = false;
+    covered.replaceChildren();
+    covered.appendChild(document.createTextNode("Covered by " + s.coveredBy + " sources"));
+    for (const o of extra) {
+      covered.appendChild(document.createTextNode(" · "));
+      const a = document.createElement("a");
+      a.href = o.link;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = o.source;
+      covered.appendChild(a);
+    }
+  } else {
+    covered.hidden = true;
+    covered.replaceChildren();
+  }
   $("card-link").href = s.link;
   const more = $("card-more");
   more.innerHTML = "";
@@ -628,7 +649,7 @@ function buildTicker() {
       b.append(sepAge,age);
       const src = document.createElement("span");
       src.className = "src";
-      src.textContent = s.place ? " · " + s.place : " · " + s.source;
+      src.textContent = (s.place ? " · " + s.place : " · " + s.source) + (s.coveredBy > 1 ? " · " + s.coveredBy + " sources" : "");
       b.appendChild(src);
       b.addEventListener("click", () => {
         if (s.lat != null) {

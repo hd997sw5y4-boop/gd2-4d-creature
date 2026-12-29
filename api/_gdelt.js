@@ -43,6 +43,48 @@ async function readZipLines(response,onLine,maxLines=5000) {
  }
 }
 
+const PLACE_ALIASES = {
+  "united states": ["united states", "u.s.", "u.s.a.", "usa"],
+  "united kingdom": ["united kingdom", "u.k.", "great britain"],
+  "south korea": ["south korea"],
+  "north korea": ["north korea"],
+};
+
+function fold(s) {
+  return String(s || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// A GDELT coordinate is usable only when that place is named in the headline.
+export function locationNamedInTitle(title, place) {
+  const head = String(place || "").split(",")[0].trim();
+  if (!head || !title) return false;
+  const hay = fold(title);
+  const names = PLACE_ALIASES[fold(head)] || [head];
+  for (const name of names) {
+    const needle = fold(name).replace(/\./g, "");
+    if (needle.length < 3 && !/^(us|uk)$/.test(needle)) continue;
+    const body = escapeRe(fold(name)).replace(/\\\./g, "\\.?");
+    const re = new RegExp("(?:^|[^\\p{L}\\p{N}])" + body + "(?:$|[^\\p{L}\\p{N}])", "iu");
+    if (re.test(hay) || re.test(title)) return true;
+  }
+  // "US" / "UK" are short, so match the original headline's capitals.
+  if (fold(head) === "united states" && /(?:^|[^A-Za-z])U\.?S\.?A?\.?(?:$|[^A-Za-z])/.test(title)) return true;
+  if (fold(head) === "united kingdom" && /(?:^|[^A-Za-z])U\.?K\.?(?:$|[^A-Za-z])/.test(title)) return true;
+  return false;
+}
+
+export function evidencedLocation(title, locations) {
+  const named = locations.filter((loc) => locationNamedInTitle(title, loc.place));
+  if (!named.length) return null;
+  // Prefer the most specific named place: city or landmark before a country.
+  named.sort((a, b) => (b.type || 0) - (a.type || 0) || b.place.length - a.place.length);
+  return named[0];
+}
+
 export async function loadGdelt(hoursAgo=0) {
  const jobs=[];
  for(const translated of (hoursAgo?[false]:[false,true])) {
@@ -93,20 +135,15 @@ export async function loadGdelt(hoursAgo=0) {
       if(a[4]!==""&&a[5]!==""&&Number.isFinite(lat)&&Number.isFinite(lon)&&Math.abs(lat)<=90&&Math.abs(lon)<=180)
        locations.push({type:Number(a[0]),place:a[1],lat,lon});
      }
-     if(!locations.length)return;
-     // Prefer a GDELT location named in the headline, then a city.
-     const lower=title.toLowerCase();
-     let loc=locations.find(l=>{
-       const n=l.place.split(",")[0].trim().toLowerCase();
-       return n.length>2&&lower.includes(n);
-     });
-     if(!loc)loc=locations.find(l=>l.type===4||l.type===3)||locations[0];
+     // Keep the headline even when GDELT's coordinates are not named in the title.
+     // Those stories stay in the ticker and are not pinned.
+     const loc=locations.length?evidencedLocation(title,locations):null;
      perDomain.set(domain,(perDomain.get(domain)||0)+1);
      const pub=f[26].match(/<PAGE_PRECISEPUBTIMESTAMP>(\d+)<\/PAGE_PRECISEPUBTIMESTAMP>/);
      const exact=date(pub?.[1]);
      const time=Number.isFinite(exact)?exact:date(f[1]);
      const lang=(f[25]||"").match(/srclc:([^;]+)/)?.[1]||"eng";
-     items.push({title,summary:"",desc:"",link,time,source:domain+" · GDELT",geo:loc,language:lang,themes:f[7]||""});
+     items.push({title,summary:"",desc:"",link,time,source:domain+" · GDELT",geo:loc||undefined,language:lang,themes:f[7]||""});
     });
     if(!items.length)throw new Error("No GDELT articles");
     return {source:name,feed:index,ok:true,items};

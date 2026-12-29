@@ -32,8 +32,8 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
 
   const baseFrag = earthMat.fragmentShader;
   const frag = baseFrag
-    .replace("varying vec2 vUv; varying vec3 vN; varying vec3 vW;", "varying vec2 vUv; varying vec2 vTile; varying vec3 vN; varying vec3 vW; uniform sampler2D uTile, uTileNormal; uniform float uFade, uHasRelief, uSharp;")
-    .replace("vec3 day = baseDay(vUv);", "vec3 baseC = baseDay(vUv); vec2 tp = vec2(1.0 / 256.0); vec3 tc = texture2D(uTile, vTile).rgb; vec3 avg = 0.25 * (texture2D(uTile, vTile + vec2(tp.x,0.0)).rgb + texture2D(uTile, vTile - vec2(tp.x,0.0)).rgb + texture2D(uTile, vTile + vec2(0.0,tp.y)).rgb + texture2D(uTile, vTile - vec2(0.0,tp.y)).rgb); float footprint = max(length(dFdx(vTile)),length(dFdy(vTile))) * 256.0; vec3 tday = clamp(tc + (tc-avg) * uSharp * (1.0-smoothstep(1.0,2.5,footprint)),0.0,1.0); float oceanM = smoothstep(0.25,0.7,texture2D(uSpec, vUv).r); tday = mix(tday, baseC, oceanM); vec2 eD = min(vTile, 1.0 - vTile); float edgeF = smoothstep(0.0, 0.035, min(eD.x, eD.y)); vec3 day = tday;")
+    .replace("varying vec2 vUv; varying vec3 vN; varying vec3 vW;", "varying vec2 vUv; varying vec2 vTile; varying vec3 vN; varying vec3 vW; uniform sampler2D uTile, uTileNormal; uniform float uFade, uHasRelief, uSharp, uOceanMix, uMatch;")
+    .replace("vec3 day = baseDay(vUv);", "vec3 baseC = baseDay(vUv); vec2 tp = vec2(1.0 / 256.0); vec3 tc = texture2D(uTile, vTile).rgb; vec3 avg = 0.25 * (texture2D(uTile, vTile + vec2(tp.x,0.0)).rgb + texture2D(uTile, vTile - vec2(tp.x,0.0)).rgb + texture2D(uTile, vTile + vec2(0.0,tp.y)).rgb + texture2D(uTile, vTile - vec2(0.0,tp.y)).rgb); float footprint = max(length(dFdx(vTile)),length(dFdy(vTile))) * 256.0; vec3 tday = clamp(tc + (tc-avg) * uSharp * (1.0-smoothstep(1.0,2.5,footprint)),0.0,1.0); tday = mix(tday, baseC, uMatch); float oceanM = smoothstep(0.25,0.7,texture2D(uSpec, vUv).r); tday = mix(tday, baseC, oceanM * uOceanMix); vec3 day = tday;")
     .replace("vec3 Nr = normalize(N + (T * nTex.x + B * nTex.y) * 0.45);",
       "vec3 tileN = texture2D(uTileNormal, vTile).xyz * 2.0 - 1.0; vec3 Nr = uHasRelief > 0.5 ? normalize(N + (E * tileN.x + Nn * tileN.y) * (1.0 - texture2D(uSpec, vUv).r * 0.85)) : normalize(N + (E * nTex.x + Nn * nTex.y) * 0.45);")
     .replace("gl_FragColor = vec4(col, 1.0);", "float tileLatDeg = vUv.y * 180.0 - 90.0; float polar = smoothstep(-63.0,-56.0,tileLatDeg) * (1.0-smoothstep(78.0,83.0,tileLatDeg)); float tileAlpha = uFade * polar * smoothstep(-0.01,0.025,dot(N,V)); if(tileAlpha < 0.002) discard; gl_FragColor = vec4(col, tileAlpha);");
@@ -61,6 +61,9 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
   }
   const gibs = (layer, z, x, y) => "https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/" + layer + "/" + z + "/" + y + "/" + x + ".jpeg";
   const BM = "BlueMarble_ShadedRelief_Bathymetry/default/GoogleMapsCompatible_Level8";
+  // CC BY 4.0 Sentinel-2 cloudless 2016. Path order is z/row/col.
+  const sentinel = (z, x, y) => "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/" + z + "/" + y + "/" + x + ".jpg";
+  const CLOSE_ZOOM = 6;
 
   // Parent imagery and elevation are shared by several child tiles.
   const shared = new Map();
@@ -113,13 +116,34 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
     return c;
   }
 
-  // One consistent, cloud-free mosaic at every zoom: NASA Blue Marble (shaded relief +
-  // bathymetry). Landsat WELD was dropped: its scenes carry black no-data blocks, bright
-  // scene borders and swath-to-swath colour shifts, which drew the squares and white seams.
+  // Blue Marble stops at zoom 8, so closer views use one cloud-free Sentinel-2 mosaic.
+  // A single global grade keeps neighbouring tiles on the same colour, and the shader
+  // blends each close tile toward the globe texture so the parent-to-child fade does not flash.
+  function gradeCloseTile(g) {
+    const img = g.getImageData(0, 0, 256, 256);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      d[i] = Math.min(255, d[i] * 0.79);
+      d[i + 1] = Math.min(255, d[i + 1] * 0.78);
+      d[i + 2] = Math.min(255, d[i + 2] * 0.69);
+    }
+    g.putImageData(img, 0, 0);
+  }
   async function colorCanvas(z, x, y) {
     const c = document.createElement("canvas");
     c.width = c.height = 256;
     const g = c.getContext("2d", { willReadFrequently: true });
+    if (z >= CLOSE_ZOOM) {
+      try {
+        const bm = await bitmap(sentinel(z, x, y));
+        g.drawImage(bm, 0, 0, 256, 256);
+        bm.close();
+        gradeCloseTile(g);
+        return c;
+      } catch (e) {
+        // Keep the close view drawable if the sharp mosaic is unavailable.
+      }
+    }
     return baseCanvas(z, x, y, c, g);
   }
 
@@ -151,7 +175,7 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
 
     // Vertices sit on a grid that extends PAD past each tile edge, so neighbouring
     // tiles overlap slightly instead of leaving hairline cracks.
-    const PAD = 0.75 / 256; // ~0.75 source texel
+    const PAD = 1.5 / 256; // overlap neighbouring tiles so borders do not open a crack
     const ext = (k) => -PAD + (k / n) * (1 + 2 * PAD);
     for (let j = 0; j <= n; j++) {
       const w = ext(j);
@@ -261,14 +285,17 @@ export function createDetail({ scene, camera, renderer, earthMat, isPhone, latLo
       const tex = new THREE.CanvasTexture(c);
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.anisotropy = Math.min(quality > 0 ? 4 : 16, renderer.capabilities.getMaxAnisotropy());
-      tex.minFilter = THREE.LinearMipmapLinearFilter;
+      // Close tiles stay on linear filtering so mipmaps cannot darken tile borders.
+      tex.minFilter = z >= CLOSE_ZOOM ? THREE.LinearFilter : THREE.LinearMipmapLinearFilter;
       tex.magFilter = THREE.LinearFilter;
+      tex.generateMipmaps = z < CLOSE_ZOOM;
       tex.wrapS = tex.wrapT = THREE.ClampToEdgeWrapping;
       const mat = new THREE.ShaderMaterial({
         uniforms: {
           ...earthMat.uniforms,
           uTile: { value: tex }, uTileNormal: { value: built.normalTex || flatNormal },
-          uFade: { value: 0 }, uSharp: { value: quality > 0 ? 0.2 : 0.48 }, uHasRelief: { value: built.normalTex ? 1 : 0 },
+          uFade: { value: 0 }, uSharp: { value: z >= CLOSE_ZOOM ? 0.18 : (quality > 0 ? 0.2 : 0.48) }, uHasRelief: { value: built.normalTex ? 1 : 0 },
+          uOceanMix: { value: 1 }, uMatch: { value: z >= CLOSE_ZOOM ? 0.18 : 0 },
         },
         vertexShader: vert, fragmentShader: frag,
         transparent: true, depthWrite: false, depthTest: false, side: THREE.DoubleSide,
