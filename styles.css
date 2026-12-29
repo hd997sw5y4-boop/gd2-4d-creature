@@ -461,3 +461,12 @@ html, body {
     display: none;
   }
 }
+
+/* Offset the HUD below the shared site navigation. The canvas and WebXR stay unchanged. */
+.hud-top-left,
+.explainer-card {
+  top: calc(var(--site-tabs-height) + 14px);
+}
+@media (max-width: 720px) {
+  .explainer-card { top: auto; }
+}
