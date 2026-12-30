@@ -1,5 +1,6 @@
 (function () {
   var root = document.documentElement;
+  if (root.classList.contains("brain-embed")) return;
   var embedded = false;
   try {
     embedded = window !== window.parent && window.parent.__siteShell === true &&
