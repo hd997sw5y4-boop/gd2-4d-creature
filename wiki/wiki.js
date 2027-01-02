@@ -511,6 +511,7 @@ function curvedBranch(start, startDir, end, endDir, droop = .25, curl = 0) {
   return { c1, c2, tangent: end.clone().sub(c2).normalize() };
 }
 
+const initialLeafLimbs = [];
 function seedTree() {
   const P0 = new THREE.Vector3(0, -2.85, 0);
   const P3 = new THREE.Vector3(.1, .05, 0);
@@ -545,6 +546,7 @@ function seedTree() {
     const tip = { pos: target, dir: cv.tangent, u, radius: r0 * .65, depth: 1, children: 0, born: -1,
       hueWiki: null, limb: i, gen: 0, progress: .48, col, spread: .55 };
     tips.push(tip);
+    initialLeafLimbs.push({ points: [.55, .7, .85, 1].map(t => cubic(base, cv.c1, cv.c2, target, t, new THREE.Vector3())), dir: cv.tangent.clone() });
     saveAnchor(tip);
     topY = Math.max(topY, target.y);
   }
@@ -911,6 +913,7 @@ resize();
 // Main loop
 // ---------------------------------------------------------------------------
 seedTree();
+viewLeaves.restore(initialLeafLimbs);
 let spawnAcc = 0;
 let fpsFrames = 0, fpsTime = 0;
 window.__wikiMind = { get total() { return total; }, get branches() { return written; }, get queue() { return queue.length; }, get trunkSegments() { return trunkSegments; }, get tips() { return tips.length; }, cam: () => ({ p: camera.position.toArray(), f: focusY, d: dist, trunk: trunkTop.toArray() }), fps: 0 };

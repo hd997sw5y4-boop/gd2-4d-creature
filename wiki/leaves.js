@@ -3,8 +3,17 @@ import * as THREE from "three";
 // Green leaves show the latest available daily views of each branch's article.
 const HOUR = 60 * 60 * 1000;
 const MAX_BRANCHES = 150;
-const MAX_PER_BRANCH = 10;
+const MAX_PER_BRANCH = 20;
+const MAX_ARTICLES = 1000;
+const MAX_LEAVES = 8000;
 const CACHE_KEY = "wiki-mind-pageviews-v1";
+const STORE_KEY = "wiki-mind-leaves-v1";
+
+function seed(s) {
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
+  return (h >>> 0) / 4294967296;
+}
 
 export function createViewLeaves(scene, stage) {
   const cache = new Map();
@@ -23,7 +32,7 @@ export function createViewLeaves(scene, stage) {
     0, 0, 0,   0, 1, 0,       .18, .3, .22
   ], 3));
   const mat = new THREE.MeshBasicMaterial({ color: 0x36d66b, side: THREE.DoubleSide });
-  const mesh = new THREE.InstancedMesh(geo, mat, MAX_BRANCHES * MAX_PER_BRANCH);
+  const mesh = new THREE.InstancedMesh(geo, mat, MAX_LEAVES);
   mesh.name = "pageview-leaves";
   mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
   mesh.frustumCulled = false;
@@ -31,7 +40,23 @@ export function createViewLeaves(scene, stage) {
   mesh.visible = false;
   scene.add(mesh);
 
-  let branches = [];
+  const twigGeo = new THREE.CylinderGeometry(.6, 1, 1, 4, 1, true);
+  twigGeo.translate(0, .5, 0);
+  const twigs = new THREE.InstancedMesh(twigGeo, new THREE.MeshBasicMaterial({ color: 0x286b70 }), MAX_ARTICLES * 3);
+  twigs.name = "saved-leaf-branches";
+  twigs.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  twigs.frustumCulled = false;
+  twigs.count = 0;
+  twigs.visible = false;
+  scene.add(twigs);
+
+  const articles = new Map(); // one persistent leafy branch per article
+  const pending = new Map();  // recent branches waiting for view data
+  const grown = new Map();    // article -> [leaf count, last counted day]
+  let recent = [];
+  let limbs = [];
+  let totalLeaves = 0;
+  let storedChanged = false;
   let dirty = false, saveNeeded = false, left = false;
   let lastTick = -1, pausedUntil = 0;
   const inflight = new Map();
@@ -48,18 +73,56 @@ export function createViewLeaves(scene, stage) {
     return true;
   }
 
-  function save() {
-    if (!saveNeeded) return;
-    saveNeeded = false;
-    try { sessionStorage.setItem(CACHE_KEY, JSON.stringify([...cache])); } catch {}
+  function seedBranch(key) {
+    const limb = limbs[Math.floor(seed(key) * limbs.length)];
+    if (!limb) return null;
+    const start = limb.points[Math.floor(seed(key + "s") * limb.points.length)].clone();
+    const angle = seed(key + "a") * Math.PI * 2;
+    const dir = new THREE.Vector3(Math.cos(angle), -.3 + 1.3 * seed(key + "y"), Math.sin(angle))
+      .addScaledVector(limb.dir, .8).normalize();
+    const end = start.clone().addScaledVector(dir, .85 + .65 * seed(key + "l"));
+    return {
+      slot: -1, key, start, c1: start.clone().lerp(end, .33),
+      c2: start.clone().lerp(end, .67), end, dir, detached: true
+    };
   }
 
-  function remember(key, views) {
-    cache.delete(key);
-    cache.set(key, { at: Date.now(), views });
-    while (cache.size > 400) cache.delete(cache.keys().next().value);
-    saveNeeded = true;
-    dirty = true;
+  function persist() {
+    if (!storedChanged) return;
+    try {
+      // Preserve leaves saved by other tabs of this site.
+      const other = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+      for (const [key, value] of Object.entries(other || {})) {
+        if (!valid(value)) continue;
+        const mine = grown.get(key);
+        if (!mine) {
+          grown.set(key, value);
+          totalLeaves += value[0];
+          const b = pending.get(key) || seedBranch(key);
+          if (b) { b.detached = !pending.has(key); articles.set(key, b); pending.delete(key); }
+          dirty = true;
+        } else if (value[0] > mine[0] || value[1] > mine[1]) {
+          const count = Math.max(value[0], mine[0]);
+          totalLeaves += count - mine[0];
+          grown.set(key, [count, value[1] > mine[1] ? value[1] : mine[1]]);
+          dirty = true;
+        }
+      }
+      localStorage.setItem(STORE_KEY, JSON.stringify(Object.fromEntries(grown)));
+      storedChanged = false;
+    } catch { /* Keep the current leaves in memory if storage is unavailable. */ }
+  }
+
+  function valid(v) {
+    return Array.isArray(v) && Number.isInteger(v[0]) && v[0] > 0 && typeof v[1] === "string";
+  }
+
+  function save() {
+    if (saveNeeded) {
+      saveNeeded = false;
+      try { sessionStorage.setItem(CACHE_KEY, JSON.stringify([...cache])); } catch {}
+    }
+    persist();
   }
 
   function fresh(key, now) {
@@ -67,39 +130,102 @@ export function createViewLeaves(scene, stage) {
     return c && now - c.at < HOUR ? c : null;
   }
 
-  async function load(b) {
+  function grow(key, days, source = null) {
+    if (!Array.isArray(days) || !days.length) return;
+    const prev = grown.get(key);
+    let count = prev ? prev[0] : 0;
+    let last = prev ? prev[1] : "";
+    const relevant = prev ? days.filter(d => d[0] > last) : days.slice(-1);
+    for (const [day, views] of relevant) {
+      if (day <= last) continue;
+      if (views > 0) {
+        const level = Math.min(1, Math.log10(1 + views) / 5);
+        const add = count === 0 ? Math.max(1, Math.round(level * 10)) : Math.max(1, Math.round(level * 3));
+        const canGrow = prev || grown.has(key) || grown.size < MAX_ARTICLES;
+        if (canGrow) {
+          const room = Math.max(0, Math.min(MAX_PER_BRANCH - count, MAX_LEAVES - totalLeaves - (count - (prev ? prev[0] : 0))));
+          count += Math.min(add, room);
+        }
+      }
+      last = day;
+    }
+    if (count <= 0) return;
+    if (prev && prev[0] === count && prev[1] === last) return;
+    grown.set(key, [count, last]);
+    totalLeaves += count - (prev ? prev[0] : 0);
+    if (!articles.has(key)) {
+      const b = pending.get(key) || source || seedBranch(key);
+      if (b) { articles.set(key, b); pending.delete(key); }
+    }
+    storedChanged = true;
+    dirty = true;
+  }
+
+  try {
+    const saved = localStorage.getItem(STORE_KEY);
+    if (saved) {
+      for (const [key, value] of Object.entries(JSON.parse(saved) || {})) {
+        if (valid(value)) { grown.set(key, value); totalLeaves += value[0]; }
+      }
+    } else {
+      // Carry over leaves from the previous version in this tab.
+      for (const [key, c] of cache) {
+        if (c.views > 0 && (!c.days)) {
+          const level = Math.min(1, Math.log10(1 + c.views) / 5);
+          const n = Math.max(1, Math.round(level * 10));
+          const day = new Date(c.at - 86400000).toISOString().slice(0, 10).replaceAll("-", "");
+          grown.set(key, [n, day]);
+          totalLeaves += n;
+          storedChanged = true;
+        }
+      }
+    }
+  } catch {}
+
+  function remember(key, days, source) {
+    cache.delete(key);
+    cache.set(key, { at: Date.now(), days });
+    while (cache.size > 400) cache.delete(cache.keys().next().value);
+    saveNeeded = true;
+    grow(key, days, source);
+  }
+
+  async function load(key) {
     const controller = new AbortController();
     const entry = { controller, reason: "" };
-    inflight.set(b.key, entry);
+    inflight.set(key, entry);
+    const source = articles.get(key) || pending.get(key);
     const timeout = setTimeout(() => { entry.reason = "timeout"; controller.abort(); }, 10000);
     try {
       const day = n => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10).replaceAll("-", "");
       // Wikimedia's preflight rejects custom headers from browsers; use a simple CORS request.
       const res = await fetch(
-        `https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/${b.key.split("|")[0]}/all-access/user/${b.key.split("|")[1]}/daily/${day(7)}/${day(1)}`,
+        `https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/${key.split("|")[0]}/all-access/user/${key.split("|")[1]}/daily/${day(7)}/${day(1)}`,
         { signal: controller.signal, credentials: "omit", referrerPolicy: "origin" }
       );
       if (entry.reason === "hidden") return;
-      if (res.status === 404) { remember(b.key, 0); return; }
+      if (res.status === 404) { remember(key, [], source); return; }
       if (!res.ok) throw new Error("Pageviews unavailable");
       const data = await res.json();
       if (entry.reason === "hidden") return;
       const items = Array.isArray(data.items) ? data.items : [];
-      const latest = items.reduce((a, item) => !a || String(item.timestamp) > String(a.timestamp) ? item : a, null);
-      const views = latest && Number.isFinite(latest.views) ? Math.max(0, latest.views) : 0;
-      remember(b.key, views);
+      const days = items
+        .filter(item => item && item.timestamp && Number.isFinite(item.views))
+        .map(item => [String(item.timestamp).slice(0, 8), Math.max(0, item.views)])
+        .sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0);
+      remember(key, days, source);
     } catch {
       if (entry.reason !== "hidden") {
-        remember(b.key, 0);
+        remember(key, [], source);
         pausedUntil = Date.now() + 60000;
-        for (const [key, other] of inflight) if (key !== b.key) {
+        for (const [otherKey, other] of inflight) if (otherKey !== key) {
           other.reason = "hidden";
           other.controller.abort();
         }
       }
     } finally {
       clearTimeout(timeout);
-      inflight.delete(b.key);
+      inflight.delete(key);
     }
   }
 
@@ -107,47 +233,70 @@ export function createViewLeaves(scene, stage) {
   const normal = new THREE.Vector3(), binormal = new THREE.Vector3(), side = new THREE.Vector3();
   const quat = new THREE.Quaternion(), scale = new THREE.Vector3();
   const up = new THREE.Vector3(0, 1, 0), ref = new THREE.Vector3();
+  const twigA = new THREE.Vector3(), twigB = new THREE.Vector3();
 
-  function rebuild(now) {
-    let count = 0;
-    for (let i = branches.length - 1; i >= 0; i--) {
-      const b = branches[i];
-      const c = cache.get(b.key);
-      if (!c) continue;
-      // Stale failed requests stay bare; successful old leaves remain until refreshed.
-      const views = c.views || 0;
-      if (views <= 0) continue;
-      const level = Math.min(1, Math.log10(1 + views) / 5);
-      const n = Math.min(MAX_PER_BRANCH, Math.max(1, Math.round(level * MAX_PER_BRANCH)));
-      const size = .18 + .27 * level;
+  function point(b, t, out) {
+    const u = 1 - t;
+    return out.set(0, 0, 0)
+      .addScaledVector(b.start, u * u * u)
+      .addScaledVector(b.c1, 3 * u * u * t)
+      .addScaledVector(b.c2, 3 * u * t * t)
+      .addScaledVector(b.end, t * t * t);
+  }
+
+  function show() {
+    const visible = active();
+    mesh.visible = visible && mesh.count > 0;
+    twigs.visible = visible && twigs.count > 0;
+  }
+
+  function rebuild() {
+    let count = 0, twigCount = 0;
+    for (const [key, b] of articles) {
+      const g = grown.get(key);
+      if (!g) continue;
+      const n = Math.min(g[0], MAX_LEAVES - count);
       ref.set(Math.abs(b.dir.y) > .9 ? 1 : 0, Math.abs(b.dir.y) > .9 ? 0 : 1, 0);
       normal.crossVectors(b.dir, ref).normalize();
       binormal.crossVectors(b.dir, normal).normalize();
+      const baseAngle = seed(key + "leaf") * Math.PI * 2;
       for (let j = 0; j < n; j++) {
-        const t = .35 + .65 * (j + 1) / n;
-        const u = 1 - t;
-        pos.set(0, 0, 0)
-          .addScaledVector(b.start, u * u * u)
-          .addScaledVector(b.c1, 3 * u * u * t)
-          .addScaledVector(b.c2, 3 * u * t * t)
-          .addScaledVector(b.end, t * t * t);
-        const angle = b.angle + j * 2.4;
+        // Each leaf keeps its own position when more leaves are added.
+        const t = j === 0 ? .96 : .3 + .64 * (((j * .61803398875) % 1));
+        point(b, t, pos);
+        const angle = baseAngle + j * 2.4;
         side.copy(normal).multiplyScalar(Math.cos(angle)).addScaledVector(binormal, Math.sin(angle));
         dir.copy(side).addScaledVector(b.dir, .65).normalize();
         quat.setFromUnitVectors(up, dir);
-        scale.setScalar(size);
+        scale.setScalar(.28);
         matrix.compose(pos, quat, scale);
         mesh.setMatrixAt(count++, matrix);
+      }
+      if (b.detached && twigCount + 3 <= MAX_ARTICLES * 3) {
+        for (let j = 0; j < 3; j++) {
+          point(b, j / 3, twigA);
+          point(b, (j + 1) / 3, twigB);
+          dir.copy(twigB).sub(twigA);
+          const len = dir.length();
+          if (len < 1e-6) continue;
+          quat.setFromUnitVectors(up, dir.divideScalar(len));
+          scale.set(.022 - j * .005, len, .022 - j * .005);
+          matrix.compose(twigA, quat, scale);
+          twigs.setMatrixAt(twigCount++, matrix);
+        }
       }
     }
     mesh.count = count;
     mesh.instanceMatrix.needsUpdate = true;
-    mesh.visible = count > 0;
+    twigs.count = twigCount;
+    twigs.instanceMatrix.needsUpdate = true;
+    show();
     dirty = false;
   }
 
   function stop() {
     mesh.visible = false;
+    twigs.visible = false;
     for (const entry of inflight.values()) {
       entry.reason = "hidden";
       entry.controller.abort();
@@ -157,14 +306,34 @@ export function createViewLeaves(scene, stage) {
 
   function sync() {
     if (!active()) stop();
-    else { dirty = true; lastTick = -1; mesh.visible = mesh.count > 0; }
+    else { dirty = true; lastTick = -1; show(); }
   }
 
   document.addEventListener("visibilitychange", sync);
   window.addEventListener("pagehide", () => { left = true; stop(); });
   window.addEventListener("pageshow", () => { left = false; sync(); });
+  window.addEventListener("storage", e => {
+    if (e.key === STORE_KEY && e.newValue) { storedChanged = true; persist(); }
+  });
+
+  function needsData(key, now) {
+    const g = grown.get(key);
+    if (inflight.has(key)) return false;
+    if (g && g[0] >= MAX_PER_BRANCH) return false;
+    if (totalLeaves >= MAX_LEAVES) return false;
+    if (!g && grown.size >= MAX_ARTICLES) return false;
+    return !fresh(key, now);
+  }
 
   return {
+    restore(initialLimbs) {
+      limbs = initialLimbs;
+      for (const key of grown.keys()) {
+        const b = seedBranch(key);
+        if (b) articles.set(key, b);
+      }
+      dirty = true;
+    },
     add(slot, ev, start, cv, end) {
       if (!ev || typeof ev.title !== "string" || !ev.title || typeof ev.server_name !== "string") return;
       try {
@@ -172,38 +341,74 @@ export function createViewLeaves(scene, stage) {
         if (!/^[a-z0-9-]+\.wikipedia$/.test(project)) return;
         const title = ev.title.replace(/ /g, "_");
         if (title === "." || title === "..") return;
-        branches.push({
-          slot, key: project + "|" + encodeURIComponent(title),
+        const key = project + "|" + encodeURIComponent(title);
+        recent = recent.filter(k => k !== key);
+        recent.push(key);
+        if (recent.length > MAX_BRANCHES) recent.shift();
+        if (articles.has(key)) return;
+        pending.delete(key);
+        pending.set(key, {
+          slot, key,
           start: start.clone(), c1: cv.c1.clone(), c2: cv.c2.clone(), end: end.clone(),
-          dir: end.clone().sub(start).normalize(), angle: Math.random() * Math.PI * 2
+          dir: end.clone().sub(start).normalize(), detached: false
         });
-        if (branches.length > MAX_BRANCHES) branches.shift();
-        dirty = true;
+        while (pending.size > MAX_BRANCHES) {
+          const first = pending.keys().next().value;
+          if (!inflight.has(first)) pending.delete(first);
+          else break;
+        }
+        const c = fresh(key, Date.now());
+        if (c && c.days) grow(key, c.days);
       } catch { /* Ignore titles that cannot be encoded. */ }
     },
     remove(slot) {
-      const before = branches.length;
-      branches = branches.filter(b => b.slot !== slot);
-      if (branches.length !== before) dirty = true;
+      for (const b of articles.values()) {
+        if (b.slot === slot && !b.detached) {
+          b.detached = true;
+          dirty = true;
+        }
+      }
+      for (const [key, b] of pending) {
+        if (b.slot === slot) {
+          b.detached = true;
+          b.slot = -1;
+          if (!inflight.has(key)) pending.delete(key);
+        }
+      }
     },
-    update(time) {
+    update() {
       if (!active()) {
-        if (mesh.visible || inflight.size) stop();
+        if (mesh.visible || twigs.visible || inflight.size) stop();
         return;
       }
       if (lastTick >= 0 && Date.now() - lastTick < 500) {
-        mesh.visible = mesh.count > 0;
+        show();
         return;
       }
       lastTick = Date.now();
       const now = Date.now();
-      for (let i = branches.length - 1, started = 0; i >= 0 && started < 2; i--) {
-        if (now < pausedUntil || inflight.size >= 3) break;
-        const b = branches[i];
-        if (!fresh(b.key, now) && !inflight.has(b.key)) { load(b); started++; }
+      let started = 0;
+      // Give saved articles a turn so later days can add leaves without a new edit.
+      if (now >= pausedUntil && inflight.size < 3) {
+        for (const key of articles.keys()) {
+          if (needsData(key, now)) { load(key); started++; break; }
+        }
       }
-      if (dirty) rebuild(now);
-      else mesh.visible = mesh.count > 0;
+      for (let i = recent.length - 1; i >= 0 && started < 2; i--) {
+        if (now < pausedUntil || inflight.size >= 3) break;
+        const key = recent[i];
+        if ((pending.has(key) || articles.has(key)) && needsData(key, now)) {
+          load(key); started++;
+        }
+      }
+      // Slowly include saved articles so later days add leaves even without a new edit.
+      if (started < 2 && now >= pausedUntil && inflight.size < 3) {
+        for (const key of articles.keys()) {
+          if (needsData(key, now)) { load(key); break; }
+        }
+      }
+      if (dirty) rebuild();
+      else show();
       save();
     }
   };
