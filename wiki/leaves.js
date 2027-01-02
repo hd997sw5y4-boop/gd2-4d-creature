@@ -6,8 +6,14 @@ const MAX_BRANCHES = 150;
 const MAX_PER_BRANCH = 20;
 const MAX_ARTICLES = 1000;
 const MAX_LEAVES = 8000;
-const CACHE_KEY = "wiki-mind-pageviews-v1";
-const STORE_KEY = "wiki-mind-leaves-v1";
+const CACHE_KEY = "wiki-mind-pageviews-v2";
+const STORE_KEY = "wiki-mind-leaves-v2";
+const BIRTH_KEY = "wiki-mind-births-v2";
+
+const utcDay = (t = Date.now()) => new Date(t).toISOString().slice(0, 10).replaceAll("-", "");
+function nextDay(d) {
+  return utcDay(Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8) + 1));
+}
 
 function seed(s) {
   let h = 2166136261;
@@ -16,6 +22,18 @@ function seed(s) {
 }
 
 export function createViewLeaves(scene, stage) {
+  try {
+    localStorage.removeItem("wiki-mind-leaves-v1");
+    sessionStorage.removeItem("wiki-mind-pageviews-v1");
+    sessionStorage.removeItem("wiki-mind-leaves-v1");
+  } catch {}
+  const births = new Map(); // article -> UTC day its branch first appeared
+  try {
+    for (const [key, day] of Object.entries(JSON.parse(localStorage.getItem(BIRTH_KEY) || "{}") || {})) {
+      if (typeof day === "string" && /^\d{8}$/.test(day)) births.set(key, day);
+    }
+  } catch {}
+  let birthsChanged = false;
   const cache = new Map();
   try {
     const saved = JSON.parse(sessionStorage.getItem(CACHE_KEY) || "[]");
@@ -117,7 +135,20 @@ export function createViewLeaves(scene, stage) {
     return Array.isArray(v) && Number.isInteger(v[0]) && v[0] > 0 && typeof v[1] === "string";
   }
 
+  function saveBirths() {
+    if (!birthsChanged) return;
+    try {
+      const other = JSON.parse(localStorage.getItem(BIRTH_KEY) || "{}") || {};
+      for (const [key, day] of Object.entries(other)) {
+        if (typeof day === "string" && (!births.has(key) || day < births.get(key))) births.set(key, day);
+      }
+      localStorage.setItem(BIRTH_KEY, JSON.stringify(Object.fromEntries(births)));
+      birthsChanged = false;
+    } catch {}
+  }
+
   function save() {
+    saveBirths();
     if (saveNeeded) {
       saveNeeded = false;
       try { sessionStorage.setItem(CACHE_KEY, JSON.stringify([...cache])); } catch {}
@@ -132,12 +163,14 @@ export function createViewLeaves(scene, stage) {
 
   function grow(key, days, source = null) {
     if (!Array.isArray(days) || !days.length) return;
+    const birth = births.get(key);
+    if (!birth) return;
     const prev = grown.get(key);
     let count = prev ? prev[0] : 0;
-    let last = prev ? prev[1] : "";
-    const relevant = prev ? days.filter(d => d[0] > last) : days.slice(-1);
-    for (const [day, views] of relevant) {
-      if (day <= last) continue;
+    let last = prev && prev[1] > birth ? prev[1] : birth;
+    for (const [day, views] of days) {
+      // Count only completed UTC days after the day this branch first appeared.
+      if (day <= last || day >= utcDay()) continue;
       if (views > 0) {
         const level = Math.min(1, Math.log10(1 + views) / 5);
         const add = count === 0 ? Math.max(1, Math.round(level * 10)) : Math.max(1, Math.round(level * 3));
@@ -165,18 +198,8 @@ export function createViewLeaves(scene, stage) {
     const saved = localStorage.getItem(STORE_KEY);
     if (saved) {
       for (const [key, value] of Object.entries(JSON.parse(saved) || {})) {
-        if (valid(value)) { grown.set(key, value); totalLeaves += value[0]; }
-      }
-    } else {
-      // Carry over leaves from the previous version in this tab.
-      for (const [key, c] of cache) {
-        if (c.views > 0 && (!c.days)) {
-          const level = Math.min(1, Math.log10(1 + c.views) / 5);
-          const n = Math.max(1, Math.round(level * 10));
-          const day = new Date(c.at - 86400000).toISOString().slice(0, 10).replaceAll("-", "");
-          grown.set(key, [n, day]);
-          totalLeaves += n;
-          storedChanged = true;
+        if (valid(value) && births.has(key) && value[1] > births.get(key)) {
+          grown.set(key, value); totalLeaves += value[0];
         }
       }
     }
@@ -197,10 +220,12 @@ export function createViewLeaves(scene, stage) {
     const source = articles.get(key) || pending.get(key);
     const timeout = setTimeout(() => { entry.reason = "timeout"; controller.abort(); }, 10000);
     try {
-      const day = n => new Date(Date.now() - n * 86400000).toISOString().slice(0, 10).replaceAll("-", "");
+      const day = n => utcDay(Date.now() - n * 86400000);
+      const previous = grown.get(key);
+      const startDay = nextDay(previous ? previous[1] : births.get(key));
       // Wikimedia's preflight rejects custom headers from browsers; use a simple CORS request.
       const res = await fetch(
-        `https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/${key.split("|")[0]}/all-access/user/${key.split("|")[1]}/daily/${day(7)}/${day(1)}`,
+        `https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/${key.split("|")[0]}/all-access/user/${key.split("|")[1]}/daily/${startDay}/${day(1)}`,
         { signal: controller.signal, credentials: "omit", referrerPolicy: "origin" }
       );
       if (entry.reason === "hidden") return;
@@ -319,6 +344,10 @@ export function createViewLeaves(scene, stage) {
   function needsData(key, now) {
     const g = grown.get(key);
     if (inflight.has(key)) return false;
+    const birth = births.get(key);
+    if (!birth) return false;
+    const last = g ? g[1] : birth;
+    if (nextDay(last) > utcDay(now - 86400000)) return false;
     if (g && g[0] >= MAX_PER_BRANCH) return false;
     if (totalLeaves >= MAX_LEAVES) return false;
     if (!g && grown.size >= MAX_ARTICLES) return false;
@@ -342,6 +371,11 @@ export function createViewLeaves(scene, stage) {
         const title = ev.title.replace(/ /g, "_");
         if (title === "." || title === "..") return;
         const key = project + "|" + encodeURIComponent(title);
+        if (!births.has(key)) {
+          if (births.size >= 3000) return;
+          births.set(key, utcDay());
+          birthsChanged = true;
+        }
         recent = recent.filter(k => k !== key);
         recent.push(key);
         if (recent.length > MAX_BRANCHES) recent.shift();
@@ -390,7 +424,7 @@ export function createViewLeaves(scene, stage) {
       let started = 0;
       // Give saved articles a turn so later days can add leaves without a new edit.
       if (now >= pausedUntil && inflight.size < 3) {
-        for (const key of articles.keys()) {
+        for (const key of births.keys()) {
           if (needsData(key, now)) { load(key); started++; break; }
         }
       }
@@ -403,7 +437,7 @@ export function createViewLeaves(scene, stage) {
       }
       // Slowly include saved articles so later days add leaves even without a new edit.
       if (started < 2 && now >= pausedUntil && inflight.size < 3) {
-        for (const key of articles.keys()) {
+        for (const key of births.keys()) {
           if (needsData(key, now)) { load(key); break; }
         }
       }
