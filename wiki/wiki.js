@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { createViewLeaves } from "./leaves.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
@@ -157,6 +158,7 @@ const branchMat = new THREE.ShaderMaterial({
 const branchMesh = new THREE.Mesh(branchGeo, branchMat);
 branchMesh.frustumCulled = false;
 scene.add(branchMesh);
+const viewLeaves = createViewLeaves(scene, stage);
 const spineMesh = new THREE.Mesh(spineGeo, branchMat);
 spineMesh.frustumCulled = false;
 scene.add(spineMesh);
@@ -410,6 +412,7 @@ function writeBranch(P0in, P1, P2, r0, r1, color, birth, dur, kind, fixedSlot = 
     slot = slot + 1 >= MAX_BRANCH ? 1 : slot + 1;
     written = Math.min(MAX_BRANCH, written + 1);
   }
+  if (!permanent) viewLeaves.remove(b);
   const geo = permanent ? spineGeo : branchGeo;
   const bPos = geo.attributes.position.array;
   const bNrm = geo.attributes.normal.array;
@@ -656,7 +659,8 @@ function growEdit(ev) {
   const kind = isRevert ? 3 : isBot ? 2 : isNew ? 1 : 0;
   const dur = 1.0 + len * .45;
   const birth = Math.max(now, Math.min(now + .3, tip.born + .3));
-  tube(start, cv.c1, cv.c2, end, r0, r1, color, birth, dur, kind);
+  const articleSlot = tube(start, cv.c1, cv.c2, end, r0, r1, color, birth, dur, kind);
+  viewLeaves.add(articleSlot, ev, start, cv, end);
 
   const glow = isRevert ? new THREE.Color(1, .3, .25) : color;
   addSprite(end, glow, isNew ? .62 : isBot ? .17 : .28, 0, dur, birth);
@@ -975,6 +979,7 @@ function animate() {
   partMat.uniforms.uTime.value = simTime;
   partMat.uniforms.uCenter.value.set(0, focusY, 0);
 
+  viewLeaves.update(simTime);
   composer.render();
 }
 animate();
